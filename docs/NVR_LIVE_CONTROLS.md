@@ -422,8 +422,8 @@ Each camera on a page goes in its square's cell, named by `index` in the start,
 and the NVR draws a cell no entry names black. On that NVR this held wherever it
 was tried: a 3x3 with cameras only on its diagonal, a 2x2 with one camera in its
 last cell, a 2x2 with only its last cell empty, and the spare cells after the
-last camera of a 2x2, three stacked and a 3x3. Gaps between cameras of a stacked
-layout weren't tried.
+last camera of a 2x2, three stacked and a 3x3, and, through the Layout camera,
+a blank first of two stacked and a blank in the middle of three stacked.
 
 A page of `single` is the camera's own picture at its own size, so a camera
 shown alone is never smaller than its own picture. On that NVR a 1080p camera
@@ -470,8 +470,11 @@ the current map from the camera rather than keeping its own.
 - When the **picture's size changes** on the open view (a page of another size,
   or a camera shown alone stepping up to its own size), the gateway says so, and
   Home Assistant points its watched stream at the gateway again, so it restarts
-  at the new size with its players kept. Pages of one size never change size:
-  every grid page is 3840x2160.
+  at the new size. Home Assistant 2026.11 serves one `init.mp4` for a playlist,
+  the oldest kept segment's, so for five segments (about 35 seconds on that
+  NVR) after the restart it still serves the old size's. A player that keeps the
+  init it loaded shows the new size only once it reopens. Pages of one size
+  never change size: every grid page is 3840x2160.
 - A change is refused while Home Assistant records the Layout camera.
 
 **The call budget.** The NVR has one layout call at a time. It counts as one
