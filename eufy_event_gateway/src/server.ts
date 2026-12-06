@@ -2085,11 +2085,14 @@ export class GatewayServer {
     const answer = this.provider.nvrLayout?.(serial, asked) ?? { refusal: "unavailable" as const };
     if ("refusal" in answer) return json(response, 409, { error: LAYOUT_REFUSALS[answer.refusal], reason: answer.refusal });
     const query = layoutQuery(answer);
+
+    // The route's view is keyed by its query before signing, so a page names the view its route opened.
+    const key = query.toString();
     const expiresAt = Math.floor(Date.now() / 1_000) + STREAM_TOKEN_LIFETIME_SECONDS;
     const token = this.config.apiToken ? createNativeStreamToken(layoutTokenSubject(serial, query), expiresAt, this.config.apiToken) : null;
     if (token) query.set(STREAM_TOKEN_QUERY, token);
     const { plan } = answer;
-    void this.streams.setNativeLayoutPage(serial, asked, answer.key).catch(() => {});
+    void this.streams.setNativeLayoutPage(serial, asked, key).catch(() => {});
     response.setHeader("Cache-Control", "no-store");
     return json(response, 200, {
       path: `/api/stations/${encodeURIComponent(serial)}/live-layout-native.annexb?${query.toString()}`, expiresAt, profile: "native", view: "layout",

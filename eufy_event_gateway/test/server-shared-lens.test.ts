@@ -292,7 +292,8 @@ test("a layout token places the cameras, returns the cell map and a route signed
     ], "without squares, cells in channel order, a two-lens camera naming its lens");
     assert.deepEqual(asked.at(-1), { layout: "auto", cells: [{ camera: "s4", lens: 1 }, { camera: "cam0", lens: null }] });
     assert.equal(opened.length, 0, "a token opens nothing");
-    assert.deepEqual(paged.at(-1), ["station", asked.at(-1), "synthetic"], "it only says which page the choice should show");
+    assert.deepEqual(paged.at(-1), ["station", asked.at(-1), "layout=stacked_2&cells=cam0.0.1%2Cs4.1.2"],
+      "it only says which page the choice should show, keyed as the route's view is");
 
     const url = new URL(result.path, base);
     assert.equal(url.pathname, "/api/stations/station/live-layout-native.annexb");
@@ -300,6 +301,7 @@ test("a layout token places the cameras, returns the cell map and a route signed
     assert.match(url.searchParams.get("access_token") ?? "", /^native\./);
     assert.equal(await (await fetch(url)).text(), "layout");
     assert.deepEqual(opened, [["station", { layout: "stacked_2", cells: [{ camera: "cam0", lens: 0, square: 1 }, { camera: "s4", lens: 1, square: 2 }] }, "layout=stacked_2&cells=cam0.0.1%2Cs4.1.2"]]);
+    assert.equal(paged.at(-1)?.[2], opened[0]![2], "a page change reaches the view its route opened");
 
     const tampered = new URL(url); tampered.searchParams.set("cells", "cam0.0.1,s4.0.2");
     assert.equal((await fetch(tampered)).status, 401, "the signature covers the cells");
