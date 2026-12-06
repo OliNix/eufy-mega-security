@@ -462,10 +462,11 @@ the current map from the camera rather than keeping its own.
 - A **page change** moves the open call to that page: the gateway sends a stop
   and the new page's start on the same call, and the stream carries on. A page
   asked for with no view open is the page the next view opens on.
-- A **new choice** (other cameras, squares or layout) opens a new view: Home
-  Assistant points its running stream at the new choice
-  (`Stream.update_source`), so open players carry on, and the map changes with
-  it. Choosing no camera stops the stream.
+- A **new choice** (other cameras, squares or layout) moves the open call to
+  it in the same way, so the NVR is never left with no call between the two.
+  Home Assistant points its running stream at the new choice's route
+  (`Stream.update_source`), which joins the moved view, so open players carry
+  on, and the map changes with it. Choosing no camera stops the stream.
 - When the **picture's size changes** on the open view (a page of another size,
   or a camera shown alone stepping up to its own size), the gateway says so, and
   Home Assistant points its watched stream at the gateway again, so it restarts
@@ -476,9 +477,10 @@ the current map from the camera rather than keeping its own.
 **The call budget.** The NVR has one layout call at a time. It counts as one
 call within the [call budget](#call-budget) beside the panes, the multi-view and
 views, and is admitted, shared, parked and hung up as the multi-view's is. Every
-viewer of one layout shares its call. A new layout replaces the open one: its
-call is let go first, parked beside another call on that NVR or hung up, and the
-new layout takes a parked call where there is one. A choice is checked when it
+viewer of one layout shares its call. A new choice moves the open call, as a
+page does. A view whose call can't move is replaced: its call is let go first,
+parked beside another call on that NVR or hung up, and the new layout takes a
+parked call where there is one. A choice is checked when it
 is made and again when the stream opens. Either refusal places no call. With
 both panes and the multi-view open, the Layout camera is refused, as any fourth
 gateway call would be.
@@ -507,7 +509,8 @@ places the page asked for and returns its map with camera serials, plus `page`,
 `pages`, `blanks`, `path`, `expiresAt`, `profile: "native"` and `view: "layout"`.
 A camera given no square takes the lowest free one, in channel order. It places
 nothing on the NVR, but the page becomes the one a new view of that choice opens
-on, and an open view of the choice moves to it. A refusal is HTTP 409 with
+on, and an open view moves to it, whether it showed that choice or another. A
+refusal is HTTP 409 with
 `error` and `reason`. The path is `/api/stations/<NVR>/live-layout-native.annexb`
 with the resolved `layout` and every camera's `cells` entry
 (`<serial>.<lens>.<square>`) in its query, and no page, so every page of a choice
@@ -517,7 +520,8 @@ Home Assistant offers the Layout camera only with it. The event stream sends
 `nvr-layout-picture` with the NVR's serial and the picture's `width` and
 `height` whenever the open view's size changes. The gateway's log lines are
 `nvr_layout_call_completed`, `nvr_layout_call_failed`, `nvr_layout_call_refused`,
-`nvr_layout_call_page_switched`, `nvr_layout_call_idle_used`,
+`nvr_layout_call_page_switched`, `nvr_layout_call_choice_switched`,
+`nvr_layout_call_idle_used`,
 `nvr_layout_call_observer_used` and `native_layout_view_closed`, with the layout,
 the page and the number of cells, and no camera names.
 
@@ -526,7 +530,8 @@ each layout, squares and blanks, pages and empty pages left out, every refusal
 before any call, the budget beside both panes and the multi-view, viewers
 sharing one call, a page change on the same call with its viewers carrying on,
 page changes in order, a failed page change ending the call, a new choice
-replacing the old with its call parked or hung up first, the picture size event,
+moving the open call, a view that can't move being replaced with its call parked
+or hung up first, the picture size event,
 the fail-safe on a refused stitch, the signed route, and in Home Assistant the
 action, the selects and their swap rule, the storage across reloads and
 restarts, a camera that's away keeping its square, the move from restore data,

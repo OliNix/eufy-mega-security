@@ -738,6 +738,9 @@ interface NvrOwnCallEntry {
 
   /** The binding the call was started with, kept for a layout's page switches. */
   binding?: NvrSwitchTarget;
+
+  /** A layout's choice and its key, which a switch to another choice moves on the same call. */
+  readonly layoutChoice?: { request: NvrLayoutRequest; key: string };
 }
 
 /**
@@ -2577,7 +2580,7 @@ export class EufyProvider implements CameraProvider, CaptchaProvider {
   async #runNvrOwnCall(entry: NvrOwnCallEntry, layout?: { readonly request: NvrLayoutRequest; readonly page: number }): Promise<NvrLensCall> {
     try {
       const session = await this.#startNvrOwnSession(entry);
-      if (layout) return this.#nvrLayoutCall(entry, session, layout.request, layout.page);
+      if (layout) return this.#nvrLayoutCall(entry, session, layout.page);
       const output = session.output;
       let ended = false;
       const finish = (error?: unknown): void => {
@@ -2607,14 +2610,16 @@ export class EufyProvider implements CameraProvider, CaptchaProvider {
 
   /**
    * Hand a started layout call to its view with one output for the life of the
-   * call, so a page switch is a stop and a new start on the same call while the
-   * viewers carry on. The session's own output ends at each switch and is
-   * replaced; only an end outside a switch ends the call. Switches run one at a
-   * time, and each takes the latest page asked for.
+   * call, so a switch to another page, or to another choice, is a stop and a
+   * new start on the same call while the viewers carry on. Hanging up and
+   * calling again instead would leave the NVR with no call between, and a call
+   * placed straight after a hang-up can fail to connect. The session's own
+   * output ends at each switch and is replaced; only an end outside a switch
+   * ends the call. Switches run one at a time, in the order asked.
    */
-  #nvrLayoutCall(entry: NvrOwnCallEntry, session: NvrRtcSession, opened: NvrLayoutRequest, openedPage: number): NvrLensCall {
+  #nvrLayoutCall(entry: NvrOwnCallEntry, session: NvrRtcSession, openedPage: number): NvrLensCall {
     const output = new PassThrough();
-    const station = entry.station.serial, key = this.#nvrLayoutChoiceKey(station, opened);
+    const station = entry.station.serial, choice = entry.layoutChoice!;
     let ended = false, attached: Readable | null = null, page = openedPage, switching: Promise<unknown> = Promise.resolve();
     const listeners: ((width: number, height: number) => void)[] = [];
     session.onPictureSize = (width, height) => { for (const listener of listeners) try { listener(width, height); } catch {} };
@@ -2642,11 +2647,15 @@ export class EufyProvider implements CameraProvider, CaptchaProvider {
     const show = async (request: NvrLayoutRequest): Promise<NvrLayoutPlan> => {
       if (ended) throw new NvrTrialError("cancelled");
       const answer = this.#placeNvrLayout(station, request);
-      if ("refusal" in answer || answer.key !== key) throw new NvrTrialError("admission");
-      if (answer.plan.page === page) return answer.plan;
+      if ("refusal" in answer) throw new NvrTrialError("admission");
+      const another = answer.key !== choice.key;
+      if (!another && answer.plan.page === page) return answer.plan;
       const devices = answer.cameras.map(serial => this.#devices.get(serial)!), first = devices[0]!;
       const source = { camera: first.serial, channel: first.channel!, cameraType: first.deviceType!, sensor: answer.plan.source,
         ...typeof answer.plan.source === "object" ? { cells: devices.map(device => ({ camera: device.serial, channel: device.channel!, cameraType: device.deviceType! })) } : {} };
+
+      // Another choice is kept before the switch, so the call stays admitted for what it shows next.
+      if (another) { choice.request = request; choice.key = answer.key; }
 
       // The session ends its output for the old page; that end must not end the call.
       attached = null;
@@ -2656,7 +2665,7 @@ export class EufyProvider implements CameraProvider, CaptchaProvider {
       catch (error) { finish(error); throw error; }
       page = answer.plan.page;
       attach(session.output);
-      logger.info(`${entry.event}_page_switched`, `layout=${answer.plan.layout} page=${page} pages=${answer.plan.pages} cells=${answer.plan.cells.length} first_video_ms=${firstPicture}`);
+      logger.info(`${entry.event}_${another ? "choice" : "page"}_switched`, `layout=${answer.plan.layout} page=${page} pages=${answer.plan.pages} cells=${answer.plan.cells.length} first_video_ms=${firstPicture}`);
       return answer.plan;
     };
     return { output, codec: () => session.codec, close: entry.release,
@@ -2742,7 +2751,7 @@ export class EufyProvider implements CameraProvider, CaptchaProvider {
   }
 
   /** Record an admitted own call, holding its share of the station and any parked call it will take. */
-  #admitNvrOwnCall(admitted: Pick<NvrOwnCallEntry, "key" | "device" | "station" | "view" | "event" | "detail" | "source" | "admitted">): NvrOwnCallEntry {
+  #admitNvrOwnCall(admitted: Pick<NvrOwnCallEntry, "key" | "device" | "station" | "view" | "event" | "detail" | "source" | "admitted" | "layoutChoice">): NvrOwnCallEntry {
     const { key, station } = admitted;
     const controller = new AbortController();
     let closed: Promise<void> | null = null;
@@ -3043,16 +3052,10 @@ export class EufyProvider implements CameraProvider, CaptchaProvider {
     })]) };
   }
 
-  /** The key every page of a layout request's choice shares, or null when it can't be placed now. */
-  #nvrLayoutChoiceKey(stationSerial: string, request: NvrLayoutRequest): string | null {
-    const answer = this.#placeNvrLayout(stationSerial, request);
-    return "refusal" in answer ? null : answer.key;
-  }
-
   /**
    * Admit one T8N00's layout call within its call budget, or refuse it with the
-   * reason logged. Its cells are fixed here: a camera rebound or no longer
-   * stitchable afterwards ends the call.
+   * reason logged. Its cells are fixed here, or at a switch to another choice:
+   * a camera rebound or no longer stitchable afterwards ends the call.
    */
   #reserveNvrLayoutCall(stationSerial: string, request: NvrLayoutRequest): NvrOwnCallEntry {
     const station = this.#devices.get(stationSerial), key = JSON.stringify([stationSerial, "layout"]);
@@ -3066,13 +3069,14 @@ export class EufyProvider implements CameraProvider, CaptchaProvider {
       throw new NvrTrialError("admission");
     }
     const { plan, cameras } = answer, devices = cameras.map(serial => this.#devices.get(serial)!), first = devices[0]!;
-    return this.#admitNvrOwnCall({ key, device: station, station, view: "layout", event: "nvr_layout_call",
+    const choice = { request, key: answer.key };
+    return this.#admitNvrOwnCall({ key, device: station, station, view: "layout", event: "nvr_layout_call", layoutChoice: choice,
       detail: `layout=${plan.layout} cells=${plan.cells.length}`,
       source: { camera: first.serial, channel: first.channel!, cameraType: first.deviceType!, sensor: plan.source,
         ...typeof plan.source === "object" ? { cells: devices.map(device => ({ camera: device.serial, channel: device.channel!, cameraType: device.deviceType! })) } : {} },
       admitted: () => {
-        const now = this.#placeNvrLayout(stationSerial, request);
-        return !("refusal" in now) && now.key === answer.key;
+        const now = this.#placeNvrLayout(stationSerial, choice.request);
+        return !("refusal" in now) && now.key === choice.key;
       } });
   }
 

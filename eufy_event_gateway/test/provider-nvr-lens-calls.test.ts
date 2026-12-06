@@ -789,10 +789,20 @@ test("a page change moves the layout's call to the page on the same call, its vi
   const again = await call.switchTo!(five(2));
   assert.equal(again.page, 2); assert.equal(value.switched.length, 1, "the page shown is not switched again");
   await assert.rejects(call.switchTo!(five(3)), admission, "a page past the last is refused");
-  await assert.rejects(call.switchTo!({ layout: "grid_2x2", cells: [{ camera: "synthetic-cam0", lens: null }] }), admission, "another choice is not a page");
   assert.equal((call.output as PassThrough).writableEnded, false, "a refused switch leaves the call as it was");
   assert.equal((await call.switchTo!(five(1))).page, 1);
   assert.deepEqual(value.switched, ["synthetic-cam4:stitch2", "synthetic-cam0:stitch2"]);
+
+  const two: NvrLayoutRequest = { layout: "grid_2x2", cells: [{ camera: "synthetic-cam2", lens: null }, { camera: "synthetic-cam3", lens: null }] };
+  const other = await call.switchTo!(two);
+  assert.deepEqual([other.page, other.pages, other.blanks], [1, 1, [2, 3]]);
+  assert.equal(value.switched.at(-1), "synthetic-cam2:stitch2", "another choice is shown on the same call");
+  assert.deepEqual((value.switchTargets.at(-1)!.cells as { camera: string }[]).map(cell => cell.camera), ["synthetic-cam2", "synthetic-cam3"]);
+  assert.equal(value.started.length, 1, "still no new call");
+  assert.equal((await call.switchTo!(two)).page, 1); assert.equal(value.switched.length, 3, "the choice shown is not switched again");
+  await assert.rejects(call.switchTo!({ layout: "grid_2x2", cells: [{ camera: "synthetic-missing", lens: null }] }), admission,
+    "a choice that can't be placed is refused");
+  assert.equal((call.output as PassThrough).writableEnded, false, "and leaves the call as it was");
 
   value.failSwitches(new NvrTrialError("video"));
   await assert.rejects(call.switchTo!(five(2)));

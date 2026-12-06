@@ -664,8 +664,8 @@ export class LiveStreamManager extends EventEmitter {
   readonly #mainLensViews = new Map<string, SharedLensViews>();
   readonly #nativeLensViews = new Map<string, NativeLensView>();
 
-  /** The picture each NVR's open layout view shows, keyed as its view is. */
-  readonly #nativeLayoutKeys = new Map<string, string>();
+  /** The choice each NVR's open layout view shows, with the key its route names it by. */
+  readonly #nativeLayoutShown = new Map<string, { key: string; request: NvrLayoutRequest }>();
 
   /** The page each NVR's layout choice should show, as Home Assistant last asked, with that choice's key. */
   readonly #nativeLayoutPages = new Map<string, { readonly key: string; readonly page: number }>();
@@ -843,36 +843,62 @@ export class LiveStreamManager extends EventEmitter {
     if (this.#closed || response.destroyed || response.writableEnded) return;
     const open = this.controller.openNvrLayoutCall?.bind(this.controller);
     if (!open) throw new Error("Layouts are unavailable");
-    const admitted = (): boolean => !this.#closed && this.state.hasStation(stationSerial)
-      && request.cells.every(cell => this.state.hasCamera(cell.camera));
-    if (!admitted()) throw new Error("The layout is unavailable");
+    const shows = (asked: NvrLayoutRequest): boolean => !this.#closed && this.state.hasStation(stationSerial)
+      && asked.cells.every(cell => this.state.hasCamera(cell.camera));
+    if (!shows(request)) throw new Error("The layout is unavailable");
+
+    // Another choice moves the open view's call to it, as a page change does; one that can't move is replaced.
     let view = this.#nativeLensViews.get(slot);
-    if (view && !view.closed && this.#nativeLayoutKeys.get(slot) !== key) view.close("replaced");
+    if (view && !view.closed && this.#nativeLayoutShown.get(slot)?.key !== key) {
+      await this.#switchNativeLayout(slot, view, request, key).catch(() => {});
+      if (this.#closed || response.destroyed || response.writableEnded) return;
+      view = this.#nativeLensViews.get(slot);
+    }
     if (!view || view.closed) {
+      const shown = { key, request };
       const owned: NativeLensView = new NativeLensView("layout", () => open(stationSerial, request), new VideoParameterSetCache(),
-        this.stopGraceMilliseconds, admitted, reason => {
-          if (this.#nativeLensViews.get(slot) === owned) { this.#nativeLensViews.delete(slot); this.#nativeLayoutKeys.delete(slot); }
+        this.stopGraceMilliseconds, () => shows(shown.request), reason => {
+          if (this.#nativeLensViews.get(slot) === owned) { this.#nativeLensViews.delete(slot); this.#nativeLayoutShown.delete(slot); }
           this.emit("native-layout-closed", { model: "T8N00", reason });
         }, (width, height) => this.state.reportNvrLayoutPicture({ station: stationSerial, width, height }));
-      view = owned; this.#nativeLensViews.set(slot, owned); this.#nativeLayoutKeys.set(slot, key);
+      view = owned; this.#nativeLensViews.set(slot, owned); this.#nativeLayoutShown.set(slot, shown);
     }
     try { await view.add(response); }
     catch (error) { response.destroy(error instanceof Error ? error : undefined); }
   }
 
   /**
-   * Record the page Home Assistant wants for an NVR's layout choice, and move
-   * an open view of that choice to it on the same call, its viewers carrying
-   * on. A view of another choice is left alone, since the next open replaces
-   * it. Resolves with the page's plan once its first picture arrives, or null
-   * when no view of this choice is open; a failed switch ends that view.
+   * Record the choice and page Home Assistant wants for an NVR's layout, and
+   * move an open view to it on the same call, its viewers carrying on, as for
+   * a page of the choice it shows. Resolves with the page's plan once its
+   * first picture arrives, or null when no view is open; a failed switch ends
+   * that view.
    */
   async setNativeLayoutPage(stationSerial: string, request: NvrLayoutRequest, key: string): Promise<NvrLayoutPlan | null> {
     const slot = JSON.stringify([stationSerial, "layout"]);
     this.#nativeLayoutPages.set(slot, { key, page: request.page ?? 1 });
     const view = this.#nativeLensViews.get(slot);
-    if (!view || view.closed || this.#nativeLayoutKeys.get(slot) !== key) return null;
-    return await view.switchTo(request);
+    if (!view || view.closed) return null;
+    return await this.#switchNativeLayout(slot, view, request, key);
+  }
+
+  /**
+   * Move an open layout view to a page or choice on its call. The view takes
+   * the new choice's key at once, so its route joins the view while the call
+   * switches. A view that can't switch to another choice is closed, so it never
+   * shows one choice under another's route, and the next open replaces it.
+   */
+  async #switchNativeLayout(slot: string, view: NativeLensView, request: NvrLayoutRequest, key: string): Promise<NvrLayoutPlan | null> {
+    const shown = this.#nativeLayoutShown.get(slot), another = shown?.key !== key;
+    if (shown) { shown.key = key; shown.request = request; }
+    try {
+      const plan = await view.switchTo(request);
+      if (plan === null && another && this.#nativeLensViews.get(slot) === view) view.close("replaced");
+      return plan;
+    } catch (error) {
+      if (another && this.#nativeLensViews.get(slot) === view) view.close("replaced");
+      throw error;
+    }
   }
 
   /**

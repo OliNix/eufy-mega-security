@@ -1383,8 +1383,8 @@ class EufyGatewayLayoutCamera(EufyStationEntity, Camera, RestoreEntity):
         """Change the layout, squares or page for every viewer once the gateway places them.
 
         A page of more than the choice has is moved to its last. Nothing is
-        placed on the NVR here beyond moving an open view to another page of
-        the same choice. A running stream is pointed at a new choice, so its
+        placed on the NVR here beyond moving an open view to the page or
+        choice on its call. A running stream is pointed at a new choice, so its
         players carry on; with no camera chosen it stops. A recording refuses
         a change without touching its stream, and any refusal leaves the choice
         as it was.
@@ -1413,8 +1413,8 @@ class EufyGatewayLayoutCamera(EufyStationEntity, Camera, RestoreEntity):
                     self.stream = None
                     await stream.stop()
                 else:
-                    # The gateway replaces the old choice's view when this URL opens; its first size is the new baseline.
-                    self._picture_size = None
+                    # The gateway has moved the open view to the new choice, which this URL joins. The size baseline
+                    # is kept, so a choice of another size still re-sources once its first picture has that size.
                     stream.update_source(answer["url"])
             self._map = self._cell_map(answer) if answer else None
             self.async_write_ha_state()

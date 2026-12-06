@@ -313,9 +313,11 @@ class LayoutCameraTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(GatewayError):
             await camera.async_set_page(3)
         self.client.nvr_layout.return_value = answer(url="new-choice")
+        camera._picture_size = (1920, 1080)
         await camera.async_set_nvr_layout(["camera.cam1", "camera.s4"])
         self.assertEqual(running.sources, ["new-choice"], "a new choice points the running stream at it, so players carry on")
         self.assertIs(camera.stream, running)
+        self.assertEqual(camera._picture_size, (1920, 1080), "the gateway moves its view, so the size it showed stays the baseline")
         await camera.async_apply_choice({"layout": "auto", "squares": [], "page": 1})
         running.stop.assert_awaited_once()
         self.assertIsNone(camera.stream, "no camera chosen: the stream stops")

@@ -198,7 +198,7 @@ test("viewers of one layout share its call, and a different layout replaces it f
   } finally { await manager.close(); }
 });
 
-test("a page of the open choice moves its view on the same call, and a new view opens on the page last asked for", async context => {
+test("a page or another choice moves the open view on the same call, and a new view opens on the page last asked for", async context => {
   context.mock.timers.enable({ apis: ["setTimeout"] });
   const state = new GatewayState();
   for (const serial of ["cam0", "cam1"]) {
@@ -209,11 +209,16 @@ test("a page of the open choice moves its view on the same call, and a new view 
     userName: null, firmware: null, paramTypes: [], reads: {} } as never, false));
   const opened: unknown[] = [], switched: unknown[] = [], sizes: ((width: number, height: number) => void)[] = [];
   const calls: ReturnType<typeof callFixture>[] = [];
+  let failSwitch = false;
   const manager = new LiveStreamManager(state, {} as never, {
     async startStream() {}, async stopStream() {},
     async openNvrLayoutCall(_serial: string, request: unknown) {
       opened.push(request); const fake = callFixture(); calls.push(fake);
-      return { ...fake.call, switchTo: async (next: NvrLayoutRequest) => { switched.push(next); return { page: next.page ?? 1 } as never; },
+      return { ...fake.call, switchTo: async (next: NvrLayoutRequest) => {
+        switched.push(next);
+        if (failSwitch) throw new Error("synthetic switch failure");
+        return { page: next.page ?? 1 } as never;
+      },
         onPictureSize: (listener: (width: number, height: number) => void) => { sizes.push(listener); } };
     },
   }, 10_000);
@@ -229,15 +234,29 @@ test("a page of the open choice moves its view on the same call, and a new view 
     assert.deepEqual(await manager.setNativeLayoutPage("station", page(1), "choice"), { page: 1 });
     assert.deepEqual(switched, [page(1)], "the open view moves on its call");
     assert.equal(calls[0]!.closes(), 0); assert.equal(viewer.destroyed, false, "its viewers carry on");
-    assert.equal(await manager.setNativeLayoutPage("station", page(2), "other"), null, "a page of another choice leaves the view alone");
-    assert.deepEqual(switched, [page(1)]);
+    const other: NvrLayoutRequest = { layout: "single", cells: [cells[1]!], page: 1 };
+    assert.deepEqual(await manager.setNativeLayoutPage("station", other, "other"), { page: 1 }, "another choice moves the open view on its call too");
+    assert.deepEqual(switched, [page(1), other]);
+    assert.equal(calls[0]!.closes(), 0); assert.equal(viewer.destroyed, false, "and its viewers carry on");
+    const joined = new Viewer();
+    await manager.addNativeLayoutClient("station", { layout: "single", cells: [cells[1]!] }, "other", joined);
+    assert.equal(opened.length, 1, "the new choice's route joins the view it moved");
 
     sizes[0]!(3840, 2160);
     assert.deepEqual(events, [{ type: "nvr-layout-picture", nvrLayoutPicture: { station: "station", width: 3840, height: 2160 } }],
       "each picture size the view sends is a gateway event");
     const next = new Viewer();
     await manager.addNativeLayoutClient("station", { layout: "single", cells }, "choice", next);
-    assert.equal(opened.length, 1, "a viewer of the same choice joins its call");
+    assert.equal(opened.length, 1, "a route of another choice moves the open view back, on the same call");
+    assert.deepEqual(switched.at(-1), { layout: "single", cells });
+    assert.equal(joined.destroyed, false, "and the viewers already there carry on");
+
+    failSwitch = true;
+    await assert.rejects(manager.setNativeLayoutPage("station", other, "other"), /synthetic switch failure/);
+    assert.equal(calls[0]!.closes(), 1, "a view that can't move to another choice is closed, never left showing the old one");
+    failSwitch = false;
+    await manager.addNativeLayoutClient("station", { layout: "single", cells: [cells[1]!] }, "other", new Viewer());
+    assert.equal(opened.length, 2, "and the next open replaces it");
   } finally { await manager.close(); }
 });
 
