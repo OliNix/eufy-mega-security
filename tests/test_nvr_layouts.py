@@ -144,7 +144,7 @@ def layouts(disk=None):
 def namespace(registry):
     """Compile the real Layout camera, its legacy restore check and the platform's discovery."""
     tree = ast.parse((ROOT / "camera.py").read_text())
-    names = {"EufyGatewayLayoutCamera", "_legacy_layout_choice", "_layout_lens", "async_setup_entry", "_live_talkback_camera", "_shared_lens_profile"}
+    names = {"EufyGatewayLayoutCamera", "_legacy_layout_choice", "_layout_lens", "_point_stream", "async_setup_entry", "_live_talkback_camera", "_shared_lens_profile"}
     shared = layouts()
 
     def features(value=0):
@@ -330,6 +330,17 @@ class LayoutCameraTests(unittest.IsolatedAsyncioTestCase):
                 await change
         self.assertEqual((recording.sources, recording.stop.await_count), ([], 0))
         self.assertEqual(self.coordinator.nvr_layouts["nvr"]["squares"], [["cam1", None, 1], ["cam2", None, 2]])
+
+    async def test_a_new_choice_on_a_stopped_stream_only_keeps_the_url_for_its_next_start(self):
+        camera = self.entity()
+        await camera.async_set_nvr_layout(["camera.cam1"])
+        stopped = watched({})
+        camera.stream = stopped
+        self.client.nvr_layout.return_value = answer(url="new-choice")
+        await camera.async_set_nvr_layout(["camera.cam1", "camera.s4"])
+        self.assertEqual(stopped.sources, [], "no restart is asked of a stream with no worker, which would leave it unable to stop")
+        self.assertEqual(stopped.source, "new-choice", "its next start opens the new choice")
+        self.assertIs(camera.stream, stopped)
 
     async def test_a_new_picture_size_re_sources_a_watched_stream_on_a_fresh_url(self):
         camera = self.entity()

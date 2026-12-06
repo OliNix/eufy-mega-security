@@ -271,6 +271,20 @@ def _view_of(url: str) -> str | None:
     return dict(parse_qsl(urlsplit(url).query)).get(LIVE_VIEW_QUERY)
 
 
+def _point_stream(stream: Stream, url: str) -> None:
+    """Point a stream at a new URL: a running one restarts on it at once, a stopped one keeps it for its next start.
+
+    Home Assistant's update_source leaves its fast-restart flag set when no
+    worker runs to take it, and the worker started later then treats the
+    stop that ends it as a restart, so that stop never finishes and the
+    stream can't be opened again.
+    """
+    if stream.outputs():
+        stream.update_source(url)
+    else:
+        stream.source = url
+
+
 def _with_view(url: str, view: str | None, handover: str | None = None) -> str:
     """Set the view and an optional one-time handover, preserving the signed token."""
     parts = urlsplit(url)
@@ -1415,7 +1429,7 @@ class EufyGatewayLayoutCamera(EufyStationEntity, Camera, RestoreEntity):
                 else:
                     # The gateway has moved the open view to the new choice, which this URL joins. The size baseline
                     # is kept, so a choice of another size still re-sources once its first picture has that size.
-                    stream.update_source(answer["url"])
+                    _point_stream(stream, answer["url"])
             self._map = self._cell_map(answer) if answer else None
             self.async_write_ha_state()
             self.coordinator.async_update_listeners()
@@ -1451,7 +1465,7 @@ class EufyGatewayLayoutCamera(EufyStationEntity, Camera, RestoreEntity):
             _LOGGER.debug("Layout URL for a new picture size unavailable, keeping the stream")
             return
         if source is not None and self.hass is not None and self.stream is stream:
-            stream.update_source(source)
+            _point_stream(stream, source)
 
     async def async_camera_image(self, width: int | None = None, height: int | None = None) -> bytes:
         """Show the waiting picture: a layout has no retained still, and a still would need a call."""
