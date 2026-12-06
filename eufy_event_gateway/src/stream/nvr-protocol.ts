@@ -114,10 +114,15 @@ export const NVR_STITCH_CELLS = { 2: 4, 3: 9, 5: 2, 6: 3 } as const;
 /** A stitched layout, by eufy's number. */
 export type NvrStitchMode = keyof typeof NVR_STITCH_CELLS;
 
-/** One cell of a stitched picture: a channel and the lens shown in it. */
+/**
+ * One cell of a stitched picture: a channel and the lens shown in it, and
+ * optionally the cell it fills, counted from 0 row by row. Without one, cells
+ * fill in list order. The NVR draws a cell no entry names black.
+ */
 export interface NvrStitchCell {
   readonly channel: number;
   readonly sensor: 0 | 1;
+  readonly index?: number;
 }
 
 /**
@@ -148,10 +153,15 @@ export function nvrStitchValid(stitch: unknown): stitch is NvrStitch {
   // Sizes in eighths keep each cell's edges on whole pixels for every layout here.
   const w = width as number, h = height as number;
   if (w % 8 || h % 8 || w < 16 || h < 16 || w > 8192 || h > 8192 || w * h > NVR_STITCH_MAX_SAMPLES) return false;
-  const seen = new Set<string>();
-  return cells.every(cell => nvrRecord(cell) && Number.isInteger(cell.channel) && (cell.channel as number) >= 0
-    && (cell.channel as number) <= 254 && (cell.sensor === 0 || cell.sensor === 1)
-    && !seen.has(`${cell.channel}:${cell.sensor}`) && !!seen.add(`${cell.channel}:${cell.sensor}`));
+  const seen = new Set<string>(), filled = new Set<number>();
+  return cells.every((cell, position) => {
+    if (!nvrRecord(cell)) return false;
+    const index = cell.index === undefined ? position : cell.index;
+    return Number.isInteger(cell.channel) && (cell.channel as number) >= 0 && (cell.channel as number) <= 254
+      && (cell.sensor === 0 || cell.sensor === 1) && Number.isInteger(index) && (index as number) >= 0 && (index as number) < most
+      && !filled.has(index as number) && !!filled.add(index as number)
+      && !seen.has(`${cell.channel}:${cell.sensor}`) && !!seen.add(`${cell.channel}:${cell.sensor}`);
+  });
 }
 
 /**
@@ -175,9 +185,9 @@ export function nvrStitchLenses(model: string, deviceType: number | null): reado
  */
 export type NvrSource = 0 | 1 | "both" | NvrStitch;
 
-/** The start fields for a stitched picture: its layout, the cells in order, and its size. */
+/** The start fields for a stitched picture: its layout, each cell's place, camera and lens, and its size. */
 function nvrStitchStart(stitch: NvrStitch): Record<string, unknown> {
-  return { stitch_mode: stitch.mode, chn_list: stitch.cells.map((cell, index) => ({ index, chn: cell.channel, sensor: cell.sensor })),
+  return { stitch_mode: stitch.mode, chn_list: stitch.cells.map((cell, index) => ({ index: cell.index ?? index, chn: cell.channel, sensor: cell.sensor })),
     stitch_resolution: { width: stitch.width, height: stitch.height } };
 }
 
@@ -202,16 +212,29 @@ export const NVR_LAYOUTS = {
 /** A layout by name. */
 export type NvrLayoutName = keyof typeof NVR_LAYOUTS;
 
-/** A layout asked for: its name or "auto", and each camera with its lens (null for its first, an S4's Fixed). */
+/**
+ * A layout asked for: its name or "auto", each camera with its lens (null for
+ * its first, an S4's Fixed) and optionally its square, and the page to show.
+ * Squares count from 1 in reading order across pages: in a 2x2, squares 1 to 4
+ * are its first page and 5 to 8 its second. A camera given no square takes the
+ * lowest free one, in channel order. The page counts only pages that hold a
+ * camera, from 1, the first when left out.
+ */
 export interface NvrLayoutRequest {
   readonly layout: NvrLayoutName | "auto";
-  readonly cells: readonly { readonly camera: string; readonly lens: 0 | 1 | null }[];
+  readonly cells: readonly { readonly camera: string; readonly lens: 0 | 1 | null; readonly square?: number }[];
+  readonly page?: number;
 }
 
-/** A request placed on one NVR: the plan, each cell's camera serial in order, and a key for the picture and its bindings. */
+/**
+ * A request placed on one NVR: the plan of the page asked for, each of its
+ * cells' camera serial in order, every camera and lens of the choice with its
+ * square, and a key for the choice and its bindings that every page shares.
+ */
 export interface NvrLayoutAnswer {
   readonly plan: NvrLayoutPlan;
   readonly cameras: readonly string[];
+  readonly squares: readonly { readonly camera: string; readonly lens: 0 | 1; readonly square: number }[];
   readonly key: string;
 }
 
@@ -223,15 +246,31 @@ export interface NvrLayoutAnswer {
  */
 export type NvrLayoutCallRefusal = NvrLayoutRefusal | "unavailable" | "not_on_nvr" | "not_stitchable" | "call_budget" | "busy";
 
-/** Why a set of cells can't be placed: none, more than one call holds, too many for the layout, or one lens twice. */
-export type NvrLayoutRefusal = "no_cameras" | "too_many_cameras" | "layout_too_small" | "duplicate_camera";
+/**
+ * Why a set of cells can't be placed: none, more than a choice holds, a stitch
+ * that can't be sent, one lens twice, two cameras in one square, a square out
+ * of range, or a page past the last.
+ */
+export type NvrLayoutRefusal = "no_cameras" | "too_many_cameras" | "layout_too_small" | "duplicate_camera" | "duplicate_square"
+  | "square_out_of_range" | "page_out_of_range";
+
+/** The most cameras and lenses one choice holds across its pages, and its highest square. */
+export const NVR_LAYOUT_MOST_CAMERAS = 32;
+export const NVR_LAYOUT_MOST_SQUARES = 128;
+
+/** A camera's lens in a choice, and the square it was given, if any. */
+export interface NvrLayoutSquare extends NvrStitchCell {
+  readonly square?: number;
+}
 
 /**
- * One placed cell: its channel and lens, its row and column counted from 0,
- * and its rectangle in the picture. A `single` picture's size is the camera's
- * own, unknown until it arrives, so its one cell has no pixel size.
+ * One placed cell: its channel and lens, its square in the choice, its row and
+ * column counted from 0, and its rectangle in the picture. A `single` picture's
+ * size is the camera's own, unknown until it arrives, so its one cell has no
+ * pixel size.
  */
 export interface NvrLayoutCell extends NvrStitchCell {
+  readonly square: number;
   readonly row: number;
   readonly column: number;
   readonly x: number;
@@ -240,47 +279,79 @@ export interface NvrLayoutCell extends NvrStitchCell {
   readonly height: number | null;
 }
 
-/** A set of cells placed in a layout, and what its one call starts: one lens, or the stitch. */
+/**
+ * One page of a choice placed in a layout, and what its one call starts: one
+ * lens, or the stitch. `cells` are the page's cameras, `blanks` its cells with
+ * none, `squares` every camera's square across the pages, in channel order.
+ */
 export interface NvrLayoutPlan {
   readonly layout: NvrLayoutName;
   readonly rows: number;
   readonly columns: number;
   readonly width: number | null;
   readonly height: number | null;
+  readonly page: number;
+  readonly pages: number;
   readonly cells: readonly NvrLayoutCell[];
+  readonly blanks: readonly number[];
+  readonly squares: readonly (NvrStitchCell & { readonly square: number })[];
   readonly source: 0 | 1 | NvrStitch;
 }
 
-/** The layout with the fewest cells that holds this many cameras, or null when no one call holds them. */
-export function nvrAutoLayout(count: number): NvrLayoutName | null {
-  return count === 1 ? "single" : count === 2 ? "stacked_2" : count === 3 ? "stacked_3" : count === 4 ? "grid_2x2"
-    : count >= 5 && count <= 9 ? "grid_3x3" : null;
+/**
+ * The layout with the fewest cells that shows squares up to this one on one
+ * page, or 3x3 pages beyond nine; null for none.
+ */
+export function nvrAutoLayout(highest: number): NvrLayoutName | null {
+  return highest === 1 ? "single" : highest === 2 ? "stacked_2" : highest === 3 ? "stacked_3" : highest === 4 ? "grid_2x2"
+    : Number.isInteger(highest) && highest >= 5 && highest <= NVR_LAYOUT_MOST_SQUARES ? "grid_3x3" : null;
 }
 
 /**
- * Place cells in a layout ("auto" picks the cheapest for the count). Cells go
- * in channel order, a camera's lens 0 before its lens 1, so one set always
- * gives one picture. The NVR fills a stitch row by row in list order. A
- * layout with more cells than cameras is allowed: the cameras take the first
- * cells, and the NVR draws what it likes in the rest (in a 4x4 it repeated
- * the first cell). Too few cells is refused, never truncated.
+ * Place one page of a choice in a layout ("auto" picks the cheapest for the
+ * highest square). A camera given no square takes the lowest free one, in
+ * channel order, a camera's lens 0 before its lens 1, so a set without squares
+ * is always one picture. A layout with fewer cells than the highest square
+ * pages; a page that would hold no camera is left out, so every page shows
+ * one. On a page, each camera fills its square's cell, named by `index`, and
+ * the NVR draws the cells no entry names black, as it does past the last.
  */
-export function nvrLayoutPlan(layout: NvrLayoutName | "auto", cells: readonly NvrStitchCell[]): NvrLayoutPlan | { readonly refusal: NvrLayoutRefusal } {
+export function nvrLayoutPlan(layout: NvrLayoutName | "auto", cells: readonly NvrLayoutSquare[], page = 1): NvrLayoutPlan | { readonly refusal: NvrLayoutRefusal } {
   if (!cells.length) return { refusal: "no_cameras" };
-  if (cells.length > NVR_STITCH_CELLS[3]) return { refusal: "too_many_cameras" };
+  if (cells.length > NVR_LAYOUT_MOST_CAMERAS) return { refusal: "too_many_cameras" };
   if (new Set(cells.map(cell => `${cell.channel}:${cell.sensor}`)).size !== cells.length) return { refusal: "duplicate_camera" };
-  const name = layout === "auto" ? nvrAutoLayout(cells.length)! : layout;
-  const { rows, columns, picture } = NVR_LAYOUTS[name];
-  if (cells.length > rows * columns) return { refusal: "layout_too_small" };
-  const ordered = [...cells].sort((a, b) => a.channel - b.channel || a.sensor - b.sensor).map(cell => ({ channel: cell.channel, sensor: cell.sensor }));
-  const cellWidth = picture ? picture.width / columns : null, cellHeight = picture ? picture.height / rows : null;
-  const placed = ordered.map((cell, index) => {
-    const row = Math.floor(index / columns), column = index % columns;
-    return { ...cell, row, column, x: column * (cellWidth ?? 0), y: row * (cellHeight ?? 0), width: cellWidth, height: cellHeight };
+  const given = cells.filter(cell => cell.square !== undefined).map(cell => cell.square!);
+  if (given.some(square => !Number.isInteger(square) || square < 1 || square > NVR_LAYOUT_MOST_SQUARES)) return { refusal: "square_out_of_range" };
+  if (new Set(given).size !== given.length) return { refusal: "duplicate_square" };
+  const taken = new Set(given);
+  let free = 1;
+  const squares = [...cells].sort((a, b) => a.channel - b.channel || a.sensor - b.sensor).map(cell => {
+    if (cell.square !== undefined) return { channel: cell.channel, sensor: cell.sensor, square: cell.square };
+    while (taken.has(free)) free++;
+    taken.add(free);
+    return { channel: cell.channel, sensor: cell.sensor, square: free };
   });
-  const source = picture ? { ...picture, cells: ordered } : ordered[0]!.sensor;
+  const highest = Math.max(...squares.map(cell => cell.square));
+  if (highest > NVR_LAYOUT_MOST_SQUARES) return { refusal: "square_out_of_range" };
+  const name = layout === "auto" ? nvrAutoLayout(highest)! : layout;
+  const { rows, columns, picture } = NVR_LAYOUTS[name], per = rows * columns;
+  const pages = [...new Set(squares.map(cell => Math.ceil(cell.square / per)))].sort((a, b) => a - b);
+  if (!Number.isInteger(page) || page < 1 || page > pages.length) return { refusal: "page_out_of_range" };
+  const before = (pages[page - 1]! - 1) * per;
+  const shown = squares.filter(cell => cell.square > before && cell.square <= before + per).sort((a, b) => a.square - b.square);
+  const cellWidth = picture ? picture.width / columns : null, cellHeight = picture ? picture.height / rows : null;
+  const placed = shown.map(cell => {
+    const index = cell.square - before - 1, row = Math.floor(index / columns), column = index % columns;
+    return { channel: cell.channel, sensor: cell.sensor, square: cell.square, row, column,
+      x: column * (cellWidth ?? 0), y: row * (cellHeight ?? 0), width: cellWidth, height: cellHeight };
+  });
+  const filled = new Set(placed.map(cell => cell.square - before - 1));
+  const blanks = Array.from({ length: per }, (_, index) => index).filter(index => !filled.has(index));
+  const source = picture ? { ...picture, cells: placed.map(cell => ({ channel: cell.channel, sensor: cell.sensor, index: cell.square - before - 1 })) }
+    : placed[0]!.sensor;
   if (typeof source === "object" && !nvrStitchValid(source)) return { refusal: "layout_too_small" };
-  return { layout: name, rows, columns, width: picture?.width ?? null, height: picture?.height ?? null, cells: placed, source };
+  return { layout: name, rows, columns, width: picture?.width ?? null, height: picture?.height ?? null, page, pages: pages.length,
+    cells: placed, blanks, squares, source };
 }
 
 /**
@@ -449,11 +520,13 @@ export function nvrApplication(frame: Buffer): NvrApplicationFrame {
   return { command: frame.readUInt16LE(4), segment: frame[11]!, channel: frame[12]!, stream: frame[14]!, payload: frame.subarray(16) };
 }
 
-/** Validated video with its original integer timestamp and owned Annex-B bytes. */
+/** Validated video with its original integer timestamp, its picture size from the media header, and owned Annex-B bytes. */
 export interface NvrVideoFrame {
   readonly codec: VideoCodec;
   readonly sequence: number;
   readonly timestamp: bigint;
+  readonly width: number;
+  readonly height: number;
   readonly bytes: Buffer;
 }
 
@@ -472,7 +545,8 @@ export function nvrVideo(frame: NvrApplicationFrame, channel: number): NvrVideoF
   if (bytes.length < 4 || !(bytes[0] === 0 && bytes[1] === 0 && (bytes[2] === 1 || bytes[2] === 0 && bytes[3] === 1))) {
     throw new NvrTrialError("video");
   }
-  return { codec: body[5] === 1 ? "h265" : "h264", sequence: body.readUInt16LE(6), timestamp: body.readBigUInt64LE(14), bytes };
+  return { codec: body[5] === 1 ? "h265" : "h264", sequence: body.readUInt16LE(6), timestamp: body.readBigUInt64LE(14),
+    width: body.readUInt16LE(10), height: body.readUInt16LE(12), bytes };
 }
 
 /** The start request's audio channel for a single-camera view of this channel. */

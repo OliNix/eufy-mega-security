@@ -163,6 +163,7 @@ export class BundleCapture {
     else if (event.type === "sensors-updated") { for (const sensor of event.sensors) this.record("sensor-updated", sensor.serial); }
     else if (event.type === "stations-updated") { for (const station of event.stations) this.record("station-updated", station.serial); }
     else if (event.type === "connection-updated") this.record(event.type, undefined, event.state);
+    else if (event.type === "nvr-layout-picture") this.record(event.type, event.nvrLayoutPicture.station, `${event.nvrLayoutPicture.width}x${event.nvrLayoutPicture.height}`);
     else this.record(event.type, event.cameraSerial, event.type === "detection" ? event.detection.kind : undefined);
   }
 

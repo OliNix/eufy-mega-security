@@ -24,6 +24,7 @@ from .client import GatewayClient, GatewayClientError
 from .const import CONF_API_TOKEN, CONF_H264_COMPATIBILITY, CONF_LEGACY_NATIVE_VIDEO, DOMAIN, PLATFORMS
 from .coordinator import EufyGatewayCoordinator
 from .live_card import async_register_live_card
+from .nvr_layouts import NvrLayoutStore, async_remove_layout_store
 
 _LOGGER = logging.getLogger(__name__)
 _CAPABILITY_REFRESH_TIMEOUT_SECONDS = 45
@@ -77,10 +78,17 @@ async def async_setup_entry(hass: HomeAssistant, entry: EufyGatewayConfigEntry) 
         entry.data.get(CONF_API_TOKEN, ""),
     )
     coordinator = EufyGatewayCoordinator(hass, client)
+
+    # Every NVR's layout choice is read before the platforms, so the Layout camera and its selects start from it.
+    layouts = NvrLayoutStore(hass, entry.entry_id)
+    await layouts.async_load()
+    coordinator.nvr_layout_store = layouts
+    coordinator.nvr_layouts = layouts.choices
     await coordinator.async_config_entry_first_refresh()
     await _refresh_standalone_alarm_capabilities(coordinator)
     _remove_mains_camera_battery_entities(hass, coordinator)
     _hide_legacy_event_cameras(hass, coordinator)
+    _remove_nvr_layout_cell_selects(hass, coordinator)
     entry.runtime_data = GatewayRuntimeData(coordinator)
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
     coordinator.start_event_listener()
@@ -134,6 +142,15 @@ def _hide_legacy_event_cameras(hass: HomeAssistant, coordinator: EufyGatewayCoor
                 registry.async_update_entity(legacy_id, hidden_by=er.RegistryEntryHider.INTEGRATION)
 
 
+def _remove_nvr_layout_cell_selects(hass: HomeAssistant, coordinator: EufyGatewayCoordinator) -> None:
+    """Retire the In layout selects an earlier release made; the Layout position selects replaced them."""
+    registry = er.async_get(hass)
+    for serial in coordinator.cameras:
+        entity_id = registry.async_get_entity_id("select", DOMAIN, f"{serial}_nvr_layout_cell")
+        if entity_id is not None:
+            registry.async_remove(entity_id)
+
+
 def _remove_mains_camera_battery_entities(
     hass: HomeAssistant, coordinator: EufyGatewayCoordinator
 ) -> None:
@@ -174,6 +191,11 @@ async def async_unload_entry(
     """Cancel entry-owned background work and unload all entity platforms."""
     await entry.runtime_data.coordinator.async_shutdown()
     return await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
+
+
+async def async_remove_entry(hass: HomeAssistant, entry: EufyGatewayConfigEntry) -> None:
+    """Remove what the entry kept in storage: each NVR's layout choice."""
+    await async_remove_layout_store(hass, entry.entry_id)
 
 
 async def async_remove_config_entry_device(

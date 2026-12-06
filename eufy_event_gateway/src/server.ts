@@ -60,7 +60,7 @@ import type { CameraProvider, CaptchaProvider } from "./provider/provider.js";
 import { SnapshotStore } from "./storage/snapshot-store.js";
 import { RecordingCache, recordingByteRange } from "./storage/recording-cache.js";
 import { NvrTrialError } from "./stream/nvr-protocol.js";
-import { NVR_LAYOUTS, type NvrLayoutAnswer, type NvrLayoutCallRefusal, type NvrLayoutName, type NvrLayoutRequest } from "./stream/nvr-protocol.js";
+import { NVR_LAYOUT_MOST_CAMERAS, NVR_LAYOUT_MOST_SQUARES, NVR_LAYOUTS, type NvrLayoutAnswer, type NvrLayoutCallRefusal, type NvrLayoutName, type NvrLayoutRequest } from "./stream/nvr-protocol.js";
 import { c31TalkbackFrames } from "./stream/c31-talkback.js";
 import { validateRecordingDate } from "./stream/stored-recordings.js";
 import { validateCloudHistoryQuery } from "./mega/cloud-history.js";
@@ -603,7 +603,7 @@ export class GatewayServer {
         });
       }
       if (request.method === "GET" && url.pathname === "/api/cameras") {
-        return json(response, 200, { cameras: this.state.listCameras(), liveViewHandoverSupported: true, hlsViewIdleSupported: true, plannedHlsHandoverSupported: Boolean(this.config.apiToken) });
+        return json(response, 200, { cameras: this.state.listCameras(), liveViewHandoverSupported: true, hlsViewIdleSupported: true, plannedHlsHandoverSupported: Boolean(this.config.apiToken), nvrLayoutPagesSupported: true });
       }
       if (request.method === "GET" && url.pathname === "/api/locks") {
         return json(response, 200, { locks: this.#visibleLocks() });
@@ -2069,10 +2069,13 @@ export class GatewayServer {
   }
 
   /**
-   * Place a layout of an NVR's cameras and sign its route. Nothing is placed on
-   * the NVR here: the call starts when the route is opened. The answer carries
-   * the cell map, so the caller knows which camera is in which cell. A refusal
-   * names its reason and opens nothing.
+   * Place a layout of an NVR's cameras and sign its route. The route names the
+   * choice, so every page of it shares one route and one view. The page asked
+   * for becomes the one a new view opens on, and an open view of this choice
+   * moves to it on its call. Nothing else is placed on the NVR here: the call
+   * starts when the route is opened. The answer carries the page's cell map,
+   * so the caller knows which camera is in which cell. A refusal names its
+   * reason and changes nothing.
    */
   async #layoutStreamToken(request: IncomingMessage, serial: string, response: ServerResponse): Promise<void> {
     let asked: NvrLayoutRequest;
@@ -2086,14 +2089,16 @@ export class GatewayServer {
     const token = this.config.apiToken ? createNativeStreamToken(layoutTokenSubject(serial, query), expiresAt, this.config.apiToken) : null;
     if (token) query.set(STREAM_TOKEN_QUERY, token);
     const { plan } = answer;
+    void this.streams.setNativeLayoutPage(serial, asked, answer.key).catch(() => {});
     response.setHeader("Cache-Control", "no-store");
     return json(response, 200, {
       path: `/api/stations/${encodeURIComponent(serial)}/live-layout-native.annexb?${query.toString()}`, expiresAt, profile: "native", view: "layout",
       layout: plan.layout, width: plan.width, height: plan.height, rows: plan.rows, columns: plan.columns,
+      page: plan.page, pages: plan.pages, blanks: plan.blanks,
       cells: plan.cells.map((cell, index) => {
         const camera = answer.cameras[index]!;
         const lens = this.state.hasCamera(camera) && this.state.getCamera(camera).nvrLayoutLenses === 2 ? (cell.sensor ? "movable" : "fixed") : null;
-        return { camera, lens, row: cell.row, column: cell.column, x: cell.x, y: cell.y, width: cell.width, height: cell.height };
+        return { camera, lens, square: cell.square, row: cell.row, column: cell.column, x: cell.x, y: cell.y, width: cell.width, height: cell.height };
       }),
     });
   }
@@ -2456,9 +2461,12 @@ function equalSecret(actual: string, expected: string): boolean {
 /** What each layout refusal tells the caller, without camera names. */
 const LAYOUT_REFUSALS: Readonly<Record<NvrLayoutCallRefusal, string>> = {
   no_cameras: "Choose at least one camera",
-  too_many_cameras: "One layout holds up to nine cameras",
-  layout_too_small: "The chosen layout has fewer cells than cameras",
+  too_many_cameras: `A layout holds up to ${NVR_LAYOUT_MOST_CAMERAS} cameras and lenses`,
+  layout_too_small: "The NVR can't show that page",
   duplicate_camera: "Each camera and lens can appear only once",
+  duplicate_square: "Each square can hold only one camera",
+  square_out_of_range: `Squares are numbered from 1 to ${NVR_LAYOUT_MOST_SQUARES}`,
+  page_out_of_range: "That page isn't in the layout",
   unavailable: "Layouts are unavailable on this NVR",
   not_on_nvr: "A chosen camera is not on this NVR",
   not_stitchable: "A chosen camera or lens can't be shown in a layout",
@@ -2468,37 +2476,47 @@ const LAYOUT_REFUSALS: Readonly<Record<NvrLayoutCallRefusal, string>> = {
 
 const LAYOUT_LENSES = { fixed: 0, movable: 1 } as const;
 
-/** Read a layout request body: a layout name or "auto", and up to nine cameras, each with an optional lens. */
+/**
+ * Read a layout request body: a layout name or "auto", the cameras, each with
+ * an optional lens and square, and an optional page. Squares and the page are
+ * whole numbers from 1; the placement checks their range.
+ */
 function layoutRequestBody(body: Record<string, unknown>): NvrLayoutRequest {
-  const { layout, cells } = body;
-  if (Object.keys(body).some(key => key !== "layout" && key !== "cells")) throw new SyntaxError("Unexpected layout field");
+  const { layout, cells, page } = body;
+  if (Object.keys(body).some(key => key !== "layout" && key !== "cells" && key !== "page")) throw new SyntaxError("Unexpected layout field");
   if (layout !== "auto" && (typeof layout !== "string" || !Object.hasOwn(NVR_LAYOUTS, layout))) throw new SyntaxError("Invalid layout");
-  if (!Array.isArray(cells) || cells.length > 16) throw new SyntaxError("Invalid layout cells");
-  return { layout: layout as NvrLayoutName | "auto", cells: cells.map(cell => {
+  if (!Array.isArray(cells) || cells.length > NVR_LAYOUT_MOST_CAMERAS) throw new SyntaxError("Invalid layout cells");
+  if (page !== undefined && (!Number.isSafeInteger(page) || (page as number) < 1)) throw new SyntaxError("Invalid layout page");
+  return { layout: layout as NvrLayoutName | "auto", ...page === undefined ? {} : { page: page as number }, cells: cells.map(cell => {
     if (typeof cell !== "object" || cell === null || Array.isArray(cell)) throw new SyntaxError("Invalid layout cell");
-    const { camera, lens } = cell as Record<string, unknown>;
-    if (Object.keys(cell).some(key => key !== "camera" && key !== "lens")) throw new SyntaxError("Unexpected layout cell field");
+    const { camera, lens, square } = cell as Record<string, unknown>;
+    if (Object.keys(cell).some(key => key !== "camera" && key !== "lens" && key !== "square")) throw new SyntaxError("Unexpected layout cell field");
     if (typeof camera !== "string" || !camera || camera.length > 64) throw new SyntaxError("Invalid layout camera");
     if (lens !== undefined && lens !== null && lens !== "fixed" && lens !== "movable") throw new SyntaxError("Invalid layout lens");
-    return { camera, lens: lens === "fixed" || lens === "movable" ? LAYOUT_LENSES[lens] : null };
+    if (square !== undefined && (!Number.isSafeInteger(square) || (square as number) < 1)) throw new SyntaxError("Invalid layout square");
+    return { camera, lens: lens === "fixed" || lens === "movable" ? LAYOUT_LENSES[lens] : null, ...square === undefined ? {} : { square: square as number } };
   }) };
 }
 
-/** The route's query for a placed layout: its resolved layout and each cell's camera and lens, in cell order. */
+/**
+ * The route's query for a placed choice: its resolved layout and every camera
+ * and lens with its square, in channel order. It names no page, so every page
+ * of a choice shares the route.
+ */
 function layoutQuery(answer: NvrLayoutAnswer): URLSearchParams {
   return new URLSearchParams({ layout: answer.plan.layout,
-    cells: answer.plan.cells.map((cell, index) => `${answer.cameras[index]!}.${cell.sensor}`).join(",") });
+    cells: answer.squares.map(cell => `${cell.camera}.${cell.lens}.${cell.square}`).join(",") });
 }
 
-/** Read a layout route's query back into the request it was signed for. */
+/** Read a layout route's query back into the choice it was signed for. */
 function layoutRequestQuery(params: URLSearchParams): NvrLayoutRequest {
   const layout = params.get("layout"), cells = params.get("cells");
   if (params.getAll("layout").length !== 1 || params.getAll("cells").length !== 1 || !layout || !cells
     || !Object.hasOwn(NVR_LAYOUTS, layout)) throw new SyntaxError("Invalid layout route");
   return { layout: layout as NvrLayoutName, cells: cells.split(",").map(cell => {
-    const dot = cell.lastIndexOf("."), camera = cell.slice(0, dot), lens = cell.slice(dot + 1);
-    if (dot < 1 || (lens !== "0" && lens !== "1")) throw new SyntaxError("Invalid layout route");
-    return { camera, lens: lens === "1" ? 1 : 0 };
+    const [camera, lens, square, ...rest] = cell.split(".");
+    if (!camera || rest.length || (lens !== "0" && lens !== "1") || !square || !/^[1-9][0-9]{0,2}$/.test(square)) throw new SyntaxError("Invalid layout route");
+    return { camera, lens: lens === "1" ? 1 : 0, square: Number(square) };
   }) };
 }
 

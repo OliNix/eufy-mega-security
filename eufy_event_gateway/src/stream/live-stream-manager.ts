@@ -30,7 +30,7 @@ import { qualifiedS340LiveSource } from "./live-frame-clock.js";
 import { MediaInputBound } from "./media-input-bound.js";
 import { LiveTransportMuxer, type VideoViewerResponse } from "./live-transport-muxer.js";
 import { NativeTransportMuxer } from "./live-native-transport.js";
-import type { NvrLayoutRequest } from "./nvr-protocol.js";
+import type { NvrLayoutPlan, NvrLayoutRequest } from "./nvr-protocol.js";
 
 /** Provider operations needed to open and close a camera source. */
 export interface StreamController {
@@ -666,6 +666,9 @@ export class LiveStreamManager extends EventEmitter {
 
   /** The picture each NVR's open layout view shows, keyed as its view is. */
   readonly #nativeLayoutKeys = new Map<string, string>();
+
+  /** The page each NVR's layout choice should show, as Home Assistant last asked, with that choice's key. */
+  readonly #nativeLayoutPages = new Map<string, { readonly key: string; readonly page: number }>();
   readonly #deliveredViews = new Set<string>();
   readonly #newViews = new Map<string, number>();
   readonly #heldViews = new Set<string>();
@@ -833,13 +836,16 @@ export class LiveStreamManager extends EventEmitter {
    * is released. It never joins a camera's source and never transcodes.
    */
   async addNativeLayoutClient(stationSerial: string, request: NvrLayoutRequest, key: string, response: VideoViewerResponse): Promise<void> {
+    const slot = JSON.stringify([stationSerial, "layout"]), wanted = this.#nativeLayoutPages.get(slot);
+
+    // The route names the choice, not the page: a new view opens on the page Home Assistant last asked for.
+    if (wanted?.key === key) request = { ...request, page: wanted.page };
     if (this.#closed || response.destroyed || response.writableEnded) return;
     const open = this.controller.openNvrLayoutCall?.bind(this.controller);
     if (!open) throw new Error("Layouts are unavailable");
     const admitted = (): boolean => !this.#closed && this.state.hasStation(stationSerial)
       && request.cells.every(cell => this.state.hasCamera(cell.camera));
     if (!admitted()) throw new Error("The layout is unavailable");
-    const slot = JSON.stringify([stationSerial, "layout"]);
     let view = this.#nativeLensViews.get(slot);
     if (view && !view.closed && this.#nativeLayoutKeys.get(slot) !== key) view.close("replaced");
     if (!view || view.closed) {
@@ -847,11 +853,26 @@ export class LiveStreamManager extends EventEmitter {
         this.stopGraceMilliseconds, admitted, reason => {
           if (this.#nativeLensViews.get(slot) === owned) { this.#nativeLensViews.delete(slot); this.#nativeLayoutKeys.delete(slot); }
           this.emit("native-layout-closed", { model: "T8N00", reason });
-        });
+        }, (width, height) => this.state.reportNvrLayoutPicture({ station: stationSerial, width, height }));
       view = owned; this.#nativeLensViews.set(slot, owned); this.#nativeLayoutKeys.set(slot, key);
     }
     try { await view.add(response); }
     catch (error) { response.destroy(error instanceof Error ? error : undefined); }
+  }
+
+  /**
+   * Record the page Home Assistant wants for an NVR's layout choice, and move
+   * an open view of that choice to it on the same call, its viewers carrying
+   * on. A view of another choice is left alone, since the next open replaces
+   * it. Resolves with the page's plan once its first picture arrives, or null
+   * when no view of this choice is open; a failed switch ends that view.
+   */
+  async setNativeLayoutPage(stationSerial: string, request: NvrLayoutRequest, key: string): Promise<NvrLayoutPlan | null> {
+    const slot = JSON.stringify([stationSerial, "layout"]);
+    this.#nativeLayoutPages.set(slot, { key, page: request.page ?? 1 });
+    const view = this.#nativeLensViews.get(slot);
+    if (!view || view.closed || this.#nativeLayoutKeys.get(slot) !== key) return null;
+    return await view.switchTo(request);
   }
 
   /**

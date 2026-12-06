@@ -250,17 +250,20 @@ test("a layout token places the cameras, returns the cell map and a route signed
   state.registerCamera({ serial: "cam0", name: "Synthetic", model: "T8416", stationSerial: "station", streamSupported: true, doorbellSupported: false, nvrLayoutLenses: 1 });
   const channels: Record<string, number> = { cam0: 0, s4: 9 };
   let refusal: string | null = null;
-  const asked: NvrLayoutRequest[] = [], opened: [string, NvrLayoutRequest, string][] = [];
+  const asked: NvrLayoutRequest[] = [], opened: [string, NvrLayoutRequest, string][] = [], paged: [string, NvrLayoutRequest, string][] = [];
   const provider = { nvrLayout: (serial: string, request: NvrLayoutRequest) => {
     asked.push(request);
     if (refusal || serial !== "station") return { refusal: refusal ?? "unavailable" };
-    const plan = nvrLayoutPlan(request.layout, request.cells.map(cell => ({ channel: channels[cell.camera]!, sensor: cell.lens ?? 0 })));
+    const plan = nvrLayoutPlan(request.layout, request.cells.map(cell => ({ channel: channels[cell.camera]!, sensor: cell.lens ?? 0,
+      ...cell.square === undefined ? {} : { square: cell.square } })), request.page ?? 1);
     if ("refusal" in plan) return plan;
-    return { plan, cameras: plan.cells.map(cell => cell.channel === 9 ? "s4" : "cam0"), key: "synthetic" };
+    return { plan, cameras: plan.cells.map(cell => cell.channel === 9 ? "s4" : "cam0"),
+      squares: plan.squares.map(cell => ({ camera: cell.channel === 9 ? "s4" : "cam0", lens: cell.sensor, square: cell.square })), key: "synthetic" };
   } } as unknown as CameraProvider;
   const streams = { addNativeLayoutClient: async (serial: string, request: NvrLayoutRequest, key: string, response: import("node:http").ServerResponse) => {
     opened.push([serial, request, key]); response.writeHead(200); response.end("layout");
-  } } as unknown as LiveStreamManager;
+  }, setNativeLayoutPage: async (serial: string, request: NvrLayoutRequest, key: string) => { paged.push([serial, request, key]); return null; },
+  } as unknown as LiveStreamManager;
   const snapshots = new SnapshotStore(directory);
   await snapshots.initialize();
   const server = new GatewayServer({ ...loadConfig({}), port: 0, apiToken: "fixture" }, state, snapshots, streams, provider, null);
@@ -270,7 +273,9 @@ test("a layout token places the cameras, returns the cell map and a route signed
     const token = async (body: unknown, serial = "station") => await fetch(`${base}/${serial}/layout-stream-token`, { method: "POST", headers, body: JSON.stringify(body) });
     for (const body of [{}, { layout: "grid_4x4", cells: [] }, { layout: "auto" }, { layout: "auto", cells: [{ camera: 1 }] },
       { layout: "auto", cells: [{ camera: "s4", lens: "both" }] }, { layout: "auto", cells: [{ camera: "s4", sensor: 1 }] },
-      { layout: "auto", cells: [], command: "write" }, ["auto"]]) {
+      { layout: "auto", cells: [], command: "write" }, ["auto"], { layout: "auto", cells: [{ camera: "s4", square: 0 }] },
+      { layout: "auto", cells: [{ camera: "s4", square: "2" }] }, { layout: "auto", cells: [{ camera: "s4" }], page: 0 },
+      { layout: "auto", cells: [{ camera: "s4" }], page: 1.5 }]) {
       assert.equal((await token(body)).status, 400, JSON.stringify(body));
     }
     assert.equal((await fetch(`${base}/station/layout-stream-token`, { method: "POST", body: "{}" })).status, 401, "the bearer token is needed");
@@ -279,35 +284,43 @@ test("a layout token places the cameras, returns the cell map and a route signed
     const response = await token({ layout: "auto", cells: [{ camera: "s4", lens: "movable" }, { camera: "cam0" }] });
     assert.equal(response.status, 200); assert.equal(response.headers.get("cache-control"), "no-store");
     const result = await response.json();
-    assert.deepEqual([result.profile, result.view, result.layout, result.width, result.height, result.rows, result.columns],
-      ["native", "layout", "stacked_2", 1920, 2160, 2, 1]);
+    assert.deepEqual([result.profile, result.view, result.layout, result.width, result.height, result.rows, result.columns, result.page, result.pages, result.blanks],
+      ["native", "layout", "stacked_2", 1920, 2160, 2, 1, 1, 1, []]);
     assert.deepEqual(result.cells, [
-      { camera: "cam0", lens: null, row: 0, column: 0, x: 0, y: 0, width: 1920, height: 1080 },
-      { camera: "s4", lens: "movable", row: 1, column: 0, x: 0, y: 1080, width: 1920, height: 1080 },
-    ], "cells in channel order, a two-lens camera naming its lens");
+      { camera: "cam0", lens: null, square: 1, row: 0, column: 0, x: 0, y: 0, width: 1920, height: 1080 },
+      { camera: "s4", lens: "movable", square: 2, row: 1, column: 0, x: 0, y: 1080, width: 1920, height: 1080 },
+    ], "without squares, cells in channel order, a two-lens camera naming its lens");
     assert.deepEqual(asked.at(-1), { layout: "auto", cells: [{ camera: "s4", lens: 1 }, { camera: "cam0", lens: null }] });
     assert.equal(opened.length, 0, "a token opens nothing");
+    assert.deepEqual(paged.at(-1), ["station", asked.at(-1), "synthetic"], "it only says which page the choice should show");
 
     const url = new URL(result.path, base);
     assert.equal(url.pathname, "/api/stations/station/live-layout-native.annexb");
-    assert.deepEqual([url.searchParams.get("layout"), url.searchParams.get("cells")], ["stacked_2", "cam0.0,s4.1"], "the route carries the resolved picture");
+    assert.deepEqual([url.searchParams.get("layout"), url.searchParams.get("cells")], ["stacked_2", "cam0.0.1,s4.1.2"], "the route carries the resolved choice with each square");
     assert.match(url.searchParams.get("access_token") ?? "", /^native\./);
     assert.equal(await (await fetch(url)).text(), "layout");
-    assert.deepEqual(opened, [["station", { layout: "stacked_2", cells: [{ camera: "cam0", lens: 0 }, { camera: "s4", lens: 1 }] }, "layout=stacked_2&cells=cam0.0%2Cs4.1"]]);
+    assert.deepEqual(opened, [["station", { layout: "stacked_2", cells: [{ camera: "cam0", lens: 0, square: 1 }, { camera: "s4", lens: 1, square: 2 }] }, "layout=stacked_2&cells=cam0.0.1%2Cs4.1.2"]]);
 
-    const tampered = new URL(url); tampered.searchParams.set("cells", "cam0.0,s4.0");
+    const tampered = new URL(url); tampered.searchParams.set("cells", "cam0.0.1,s4.0.2");
     assert.equal((await fetch(tampered)).status, 401, "the signature covers the cells");
     const relaid = new URL(url); relaid.searchParams.set("layout", "grid_2x2");
     assert.equal((await fetch(relaid)).status, 401, "and the layout");
     const multiView = createNativeStreamToken("station", Math.floor(Date.now() / 1000) + 60, "fixture");
-    assert.equal((await fetch(`${base}/station/live-layout-native.annexb?layout=stacked_2&cells=cam0.0,s4.1&access_token=${multiView}`)).status, 401,
+    assert.equal((await fetch(`${base}/station/live-layout-native.annexb?layout=stacked_2&cells=cam0.0.1,s4.1.2&access_token=${multiView}`)).status, 401,
       "the multi-view's token is not a layout's");
     const bare = new URL(url); bare.searchParams.delete("access_token");
     assert.equal((await fetch(bare)).status, 401);
 
     const single = await (await token({ layout: "auto", cells: [{ camera: "s4" }] })).json();
     assert.deepEqual([single.layout, single.width, single.height, single.cells], ["single", null, null,
-      [{ camera: "s4", lens: "fixed", row: 0, column: 0, x: 0, y: 0, width: null, height: null }]], "one camera's own picture has no fixed size");
+      [{ camera: "s4", lens: "fixed", square: 1, row: 0, column: 0, x: 0, y: 0, width: null, height: null }]], "one camera's own picture has no fixed size");
+
+    const second = await (await token({ layout: "grid_2x2", cells: [{ camera: "s4", square: 2 }, { camera: "cam0", square: 7 }], page: 2 })).json();
+    assert.deepEqual([second.layout, second.page, second.pages, second.blanks, second.cells.map((cell: { camera: string; square: number; row: number; column: number }) => [cell.camera, cell.square, cell.row, cell.column])],
+      ["grid_2x2", 2, 2, [0, 1, 3], [["cam0", 7, 1, 0]]], "a page shows its squares' cameras, the rest blank");
+    assert.deepEqual(paged.at(-1)?.[1], { layout: "grid_2x2", page: 2, cells: [{ camera: "s4", lens: null, square: 2 }, { camera: "cam0", lens: null, square: 7 }] });
+    assert.equal(new URL(second.path, base).searchParams.get("cells"), "cam0.0.7,s4.0.2", "the route names the choice, not the page");
+    assert.equal((await token({ layout: "grid_2x2", cells: [{ camera: "s4", square: 2 }], page: 2 })).status, 409, "a page past the last is refused");
 
     for (const reason of ["call_budget", "not_stitchable", "layout_too_small", "busy"]) {
       refusal = reason;

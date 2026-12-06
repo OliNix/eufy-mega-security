@@ -12,6 +12,7 @@ import { LiveStreamManager, VideoParameterSetCache } from "../src/stream/live-st
 import { NativeLensView, type NativeLensCloseReason, type NvrLensCall } from "../src/stream/native-lens-views.js";
 import type { VideoViewerResponse } from "../src/stream/live-transport-muxer.js";
 import type { SharedLens } from "../src/stream/shared-lens-views.js";
+import type { NvrLayoutRequest } from "../src/stream/nvr-protocol.js";
 
 /** Owns one response's bytes and headers without a network client. */
 class Viewer extends PassThrough implements VideoViewerResponse {
@@ -194,6 +195,49 @@ test("viewers of one layout share its call, and a different layout replaces it f
     await assert.rejects(manager.addNativeLayoutClient("station", { layout: "single", cells: [{ camera: "gone", lens: 0 }] }, "gone", new Viewer()),
       /layout is unavailable/);
     assert.equal(calls.length, 2, "a layout naming a camera the gateway no longer has opens no call");
+  } finally { await manager.close(); }
+});
+
+test("a page of the open choice moves its view on the same call, and a new view opens on the page last asked for", async context => {
+  context.mock.timers.enable({ apis: ["setTimeout"] });
+  const state = new GatewayState();
+  for (const serial of ["cam0", "cam1"]) {
+    state.registerCamera({ serial, name: "Synthetic", model: "T8416", stationSerial: "station", streamSupported: true, doorbellSupported: false });
+  }
+  state.registerStation(initialHomeBaseState({ serial: "station", name: "Synthetic NVR", model: "T8N00", parentSerial: "", deviceType: 300,
+    category: "eufy_security", channel: null, p2pDid: null, p2pConnection: null, localAddress: null, cipherId: null, adminUserId: null,
+    userName: null, firmware: null, paramTypes: [], reads: {} } as never, false));
+  const opened: unknown[] = [], switched: unknown[] = [], sizes: ((width: number, height: number) => void)[] = [];
+  const calls: ReturnType<typeof callFixture>[] = [];
+  const manager = new LiveStreamManager(state, {} as never, {
+    async startStream() {}, async stopStream() {},
+    async openNvrLayoutCall(_serial: string, request: unknown) {
+      opened.push(request); const fake = callFixture(); calls.push(fake);
+      return { ...fake.call, switchTo: async (next: NvrLayoutRequest) => { switched.push(next); return { page: next.page ?? 1 } as never; },
+        onPictureSize: (listener: (width: number, height: number) => void) => { sizes.push(listener); } };
+    },
+  }, 10_000);
+  const events: unknown[] = [];
+  state.on("event", event => { if ((event as { type: string }).type === "nvr-layout-picture") events.push(event); });
+  const cells = [{ camera: "cam0", lens: 0 as const, square: 1 }, { camera: "cam1", lens: 0 as const, square: 2 }];
+  const page = (number: number): NvrLayoutRequest => ({ layout: "single", cells, page: number });
+  try {
+    assert.equal(await manager.setNativeLayoutPage("station", page(2), "choice"), null, "no view open: the page is only remembered");
+    const viewer = new Viewer();
+    await manager.addNativeLayoutClient("station", { layout: "single", cells }, "choice", viewer);
+    assert.deepEqual(opened, [page(2)], "the new view opens on the page last asked for");
+    assert.deepEqual(await manager.setNativeLayoutPage("station", page(1), "choice"), { page: 1 });
+    assert.deepEqual(switched, [page(1)], "the open view moves on its call");
+    assert.equal(calls[0]!.closes(), 0); assert.equal(viewer.destroyed, false, "its viewers carry on");
+    assert.equal(await manager.setNativeLayoutPage("station", page(2), "other"), null, "a page of another choice leaves the view alone");
+    assert.deepEqual(switched, [page(1)]);
+
+    sizes[0]!(3840, 2160);
+    assert.deepEqual(events, [{ type: "nvr-layout-picture", nvrLayoutPicture: { station: "station", width: 3840, height: 2160 } }],
+      "each picture size the view sends is a gateway event");
+    const next = new Viewer();
+    await manager.addNativeLayoutClient("station", { layout: "single", cells }, "choice", next);
+    assert.equal(opened.length, 1, "a viewer of the same choice joins its call");
   } finally { await manager.close(); }
 });
 

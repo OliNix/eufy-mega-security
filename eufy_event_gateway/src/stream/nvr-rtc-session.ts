@@ -485,6 +485,7 @@ export class NvrRtcSession {
   #mid = "";
   #codec: VideoCodec | null = null;
   #videoSequence: number | null = null;
+  #pictureSize: { readonly width: number; readonly height: number } | null = null;
   #bootstrapped = false;
   #readyResolve: (() => void) | null = null;
   #readyReject: ((error: Error) => void) | null = null;
@@ -539,6 +540,18 @@ export class NvrRtcSession {
 
   /** Report only a checked codec, never a model-derived guess. */
   get codec(): VideoCodec | null { return this.#codec; }
+
+  /**
+   * Called with the picture size from the NVR's media header with the first
+   * picture delivered, and again whenever a delivered picture's size differs,
+   * across camera switches on this call too: a layout page of another size, or
+   * a camera stepping its own size up as it starts. The call's owner sets it;
+   * parking clears it.
+   */
+  onPictureSize: ((width: number, height: number) => void) | null = null;
+
+  /** The size of the last picture delivered on this call, or null before one and after parking. */
+  get pictureSize(): { readonly width: number; readonly height: number } | null { return this.#pictureSize; }
 
   /** Return a detached frozen snapshot, containing no session or candidate identity. */
   get timings(): NvrTimings { return Object.freeze({ ...this.#timings }); }
@@ -644,6 +657,7 @@ export class NvrRtcSession {
     this.options.signal.removeEventListener("abort", this.#externalAbort);
     this.options = { ...this.options, ...owner, ready: () => {}, liveControls: false, audio: false, onEffectiveMode: () => {}, onTimings: () => {} };
     this.options.signal.addEventListener("abort", this.#externalAbort, { once: true });
+    this.onPictureSize = null; this.#pictureSize = null;
     const previous = this.#output, previousAudio = this.#audioOutput;
     this.#output = this.#createOutput();
     this.#audioOutput = this.#createOutput();
@@ -1742,6 +1756,10 @@ export class NvrRtcSession {
         if (!this.output.write(video.bytes)) throw new NvrTrialError("video");
       }
       const picture = hasCodedPicture(delivered, video.codec);
+      if (picture && (this.#pictureSize?.width !== video.width || this.#pictureSize.height !== video.height)) {
+        this.#pictureSize = { width: video.width, height: video.height };
+        try { this.onPictureSize?.(video.width, video.height); } catch { /* A listener must never stop the video. */ }
+      }
       if (picture) {
         this.#startVideoObserved = true;
         this.#switchPicture?.resolve();

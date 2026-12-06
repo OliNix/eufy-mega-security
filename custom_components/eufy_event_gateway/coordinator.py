@@ -60,9 +60,11 @@ class EufyGatewayCoordinator(
         # While any is open, cameras give new views no mark, so none takes a call.
         self.recording_holds: set[object] = set()
 
-        # Each NVR's chosen layout and cameras, owned and restored by its Layout
-        # camera, which registers here so its action and selects change it.
+        # Each NVR's layout choice, read from the entry's storage at setup and
+        # written back on every change. Its Layout camera registers here, so
+        # its action and selects change the choice through it.
         self.nvr_layouts: dict[str, dict[str, Any]] = {}
+        self.nvr_layout_store: Any = None
         self.nvr_layout_cameras: dict[str, Any] = {}
         self.image_cache = CameraImageCache(
             Path(hass.config.path(".storage", DOMAIN, "camera-images")),
@@ -285,8 +287,23 @@ class EufyGatewayCoordinator(
             else:
                 delay = 1
 
+    async def async_save_nvr_layout(self, station: str, choice: dict[str, Any]) -> None:
+        """Keep an NVR's layout choice, on disk before this returns."""
+        if self.nvr_layout_store is None:
+            self.nvr_layouts[station] = choice
+            return
+        await self.nvr_layout_store.async_save(station, choice)
+
     def _apply_event(self, event: dict[str, Any]) -> None:
         """Merge full inventories or individual devices without losing siblings."""
+        picture = event.get("nvrLayoutPicture")
+        if event.get("type") == "nvr-layout-picture" and isinstance(picture, dict):
+            layout_camera = self.nvr_layout_cameras.get(picture.get("station"))
+            width, height = picture.get("width"), picture.get("height")
+            if layout_camera is not None and type(width) is int and type(height) is int:
+                layout_camera.async_picture_size(width, height)
+            return
+
         cameras = event.get("cameras")
         if isinstance(cameras, list):
             normalized = {

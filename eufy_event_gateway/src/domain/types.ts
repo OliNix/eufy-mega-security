@@ -575,7 +575,20 @@ export type GatewayEvent =
   | { readonly type: "detection"; readonly cameraSerial: string; readonly detection: Detection }
   | { readonly type: "snapshot-updated"; readonly cameraSerial: string; readonly snapshot: SnapshotInfo }
   | { readonly type: "event-image-updated"; readonly cameraSerial: string; readonly eventImage: SnapshotInfo }
-  | { readonly type: "connection-updated"; readonly state: ConnectionState; readonly detail: string | null };
+  | { readonly type: "connection-updated"; readonly state: ConnectionState; readonly detail: string | null }
+  | { readonly type: "nvr-layout-picture"; readonly nvrLayoutPicture: NvrLayoutPictureState };
+
+/**
+ * The size of the picture an NVR's open layout view sends now, from the NVR's
+ * media header. It changes with a page of another size, and while a camera
+ * shown alone steps its own size up as it starts, so a viewer that can't
+ * follow a size change mid-stream knows to restart.
+ */
+export interface NvrLayoutPictureState {
+  readonly station: string;
+  readonly width: number;
+  readonly height: number;
+}
 
 /** Content-free reason why a reviewed manual light is unavailable to HA. */
 export type ManualLightControlReason = "ready" | "route_unsupported" | "trial_disabled" | "route_not_ready"

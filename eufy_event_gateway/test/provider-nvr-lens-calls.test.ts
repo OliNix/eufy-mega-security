@@ -14,7 +14,7 @@ import { MegaPushReceiver } from "../src/mega/push.js";
 import { EufyProvider } from "../src/provider/eufy-provider.js";
 import type { ProviderEvents } from "../src/provider/provider.js";
 import { NvrRtcSession } from "../src/stream/nvr-rtc-session.js";
-import { NvrTrialError } from "../src/stream/nvr-protocol.js";
+import { NvrTrialError, type NvrLayoutRequest } from "../src/stream/nvr-protocol.js";
 import { GatewayState } from "../src/domain/gateway-state.js";
 
 type Options = { sensor?: unknown; cells?: unknown; wake?: unknown; onWake?: (firstPicture: number | null, attempts: number) => void; camera: string;
@@ -37,7 +37,8 @@ async function fixture(context: TestContext, others: ReturnType<typeof child>[] 
     child("synthetic-s4", 9, "T8E00", 301), child("synthetic-s4b", 10, "T8E00", 301), child("synthetic-e41", 8, "T8416", 104), ...others,
   ] };
   const started: Options[] = [], closed: Options[] = [], parkedLog: string[] = [], switched: string[] = [];
-  let startFailure: Error | null = null, parkFailure: Error | null = null;
+  let startFailure: Error | null = null, parkFailure: Error | null = null, switchFailure: Error | null = null;
+  const switchTargets: Options[] = [], sessions: NvrRtcSession[] = [];
 
   // Calls placed and hang-ups finished, in order. A held hang-up stays running until let go.
   const order: string[] = [];
@@ -71,7 +72,8 @@ async function fixture(context: TestContext, others: ReturnType<typeof child>[] 
     old?.end();
   });
   context.mock.method(NvrRtcSession.prototype, "switchCamera", async function (this: NvrRtcSession, target: Options) {
-    label.set(this, tag(target)); switched.push(label.get(this)!);
+    if (switchFailure) throw switchFailure;
+    label.set(this, tag(target)); switched.push(label.get(this)!); switchTargets.push(target);
     parked.delete(this); live.add(this);
     const old = outputs.get(this); fresh(this); old?.end();
     return 100;
@@ -87,7 +89,7 @@ async function fixture(context: TestContext, others: ReturnType<typeof child>[] 
   context.mock.method(MegaClient.prototype, "nvrSignallingContext", async () => ({ host: "security-smart-ie.eufylife.com", region: "IE", authToken: "synthetic", gtoken: "synthetic", sign: "synthetic" }));
   context.mock.method(NvrRtcSession.prototype, "start", async function (this: NvrRtcSession) {
     if (startFailure) throw startFailure;
-    started.push(optionsOf(this)); label.set(this, tag(optionsOf(this))); live.add(this);
+    started.push(optionsOf(this)); sessions.push(this); label.set(this, tag(optionsOf(this))); live.add(this);
     order.push(`placed ${label.get(this)!}`);
   });
   const hungUp = new Set<NvrRtcSession>(), hungUpLabels: string[] = [];
@@ -126,8 +128,10 @@ async function fixture(context: TestContext, others: ReturnType<typeof child>[] 
     letGoHangUps = () => { hangUpHold = null; letGo(); };
     return letGoHangUps;
   };
-  return { provider, state, stations, started, closed, sensors, parkedLog, switched, hungUpLabels, order, holdHangUps,
+  return { provider, state, stations, started, closed, sensors, parkedLog, switched, switchTargets, hungUpLabels, order, holdHangUps,
+    sessionOutput: (index: number) => outputs.get(sessions[index]!)!, session: (index: number) => sessions[index]!,
     failParks: (error: Error | null) => { parkFailure = error; }, failStarts: (error: Error | null) => { startFailure = error; },
+    failSwitches: (error: Error | null) => { switchFailure = error; },
     setActive: (value: boolean) => { active = value; }, setRecording: (serial: string) => { recording.add(serial); } };
 }
 
@@ -668,13 +672,13 @@ test("each layout is one call: one camera's own picture, or the cheapest stitch 
   assert.equal(value.provider.nvrLayoutsAdmitted("synthetic-s4"), false, "a camera has no layouts");
   const expected = [
     [[["synthetic-s4", 1]], "synthetic-s4:1", undefined],
-    [[cam(3), cam(1)], "synthetic-cam1:stitch5", { mode: 5, width: 1920, height: 2160, cells: [{ channel: 1, sensor: 0 }, { channel: 3, sensor: 0 }] }],
+    [[cam(3), cam(1)], "synthetic-cam1:stitch5", { mode: 5, width: 1920, height: 2160, cells: [{ channel: 1, sensor: 0, index: 0 }, { channel: 3, sensor: 0, index: 1 }] }],
     [[cam(2), ["synthetic-s4", 1], ["synthetic-e41", null]], "synthetic-cam2:stitch6",
-      { mode: 6, width: 1920, height: 3240, cells: [{ channel: 2, sensor: 0 }, { channel: 8, sensor: 0 }, { channel: 9, sensor: 1 }] }],
+      { mode: 6, width: 1920, height: 3240, cells: [{ channel: 2, sensor: 0, index: 0 }, { channel: 8, sensor: 0, index: 1 }, { channel: 9, sensor: 1, index: 2 }] }],
     [[cam(0), cam(1), cam(2), ["synthetic-s4b", null]], "synthetic-cam0:stitch2",
-      { mode: 2, width: 3840, height: 2160, cells: [0, 1, 2, 10].map(channel => ({ channel, sensor: 0 })) }],
+      { mode: 2, width: 3840, height: 2160, cells: [0, 1, 2, 10].map((channel, index) => ({ channel, sensor: 0, index })) }],
     [[cam(0), cam(1), cam(2), cam(3), cam(4), cam(5), cam(6), ["synthetic-e41", null], ["synthetic-s4b", 1]], "synthetic-cam0:stitch3",
-      { mode: 3, width: 3840, height: 2160, cells: [0, 1, 2, 3, 4, 5, 6, 8].map(channel => ({ channel, sensor: 0 })).concat({ channel: 10, sensor: 1 }) }],
+      { mode: 3, width: 3840, height: 2160, cells: [0, 1, 2, 3, 4, 5, 6, 8].map((channel, index) => ({ channel, sensor: 0, index })).concat({ channel: 10, sensor: 1, index: 8 }) }],
   ] as const;
   for (const [cells, tag, stitch] of expected) {
     const request = layoutOf("auto", ...cells as unknown as [string, 0 | 1 | null][]);
@@ -695,17 +699,17 @@ test("each layout is one call: one camera's own picture, or the cheapest stitch 
   }
 });
 
-test("a layout is refused before any call for a camera it can't hold, too many cameras, or too few cells", async context => {
+test("a layout is refused before any call for a camera it can't hold, a square twice or out of range, or a page past the last", async context => {
   const value = await fixture(context, allChannels);
-  const refusals: [ReturnType<typeof layoutOf>, string][] = [
+  const refusals: [NvrLayoutRequest, string][] = [
     [layoutOf("auto", ["synthetic-doorbell", null]), "not_stitchable"],
     [layoutOf("auto", ["synthetic-e41", 1]), "not_stitchable"],
     [layoutOf("auto", ["synthetic-elsewhere", null]), "not_on_nvr"],
     [layoutOf("auto", ["synthetic-nvr", null]), "not_on_nvr"],
     [layoutOf("auto"), "no_cameras"],
-    [layoutOf("auto", ...[0, 1, 2, 3, 4, 5, 6].map(cam), ["synthetic-e41", null], ["synthetic-s4", null], ["synthetic-s4b", null]), "too_many_cameras"],
-    [layoutOf("grid_2x2", ...[0, 1, 2, 3, 4].map(cam)), "layout_too_small"],
-    [layoutOf("single", cam(0), cam(1)), "layout_too_small"],
+    [{ layout: "auto", cells: [{ camera: "synthetic-cam0", lens: null, square: 3 }, { camera: "synthetic-cam1", lens: null, square: 3 }] }, "duplicate_square"],
+    [{ layout: "auto", cells: [{ camera: "synthetic-cam0", lens: null, square: 129 }] }, "square_out_of_range"],
+    [{ layout: "single", cells: [{ camera: "synthetic-cam0", lens: null }, { camera: "synthetic-cam1", lens: null }], page: 3 }, "page_out_of_range"],
     [layoutOf("auto", cam(0), cam(0)), "duplicate_camera"],
   ];
   for (const [request, refusal] of refusals) {
@@ -749,6 +753,65 @@ test("a new layout replaces the open one: its call is let go, parked beside a pa
   assert.equal(value.closed.length, 0, "a layout closing beside a pane parks");
   await pane.close(); await settle();
   assert.equal(value.closed.length, 2, "the last call in use hung up with the parked one");
+});
+
+test("a page change moves the layout's call to the page on the same call, its viewers carrying on", async context => {
+  const value = await fixture(context, allChannels);
+  const five = (page?: number): NvrLayoutRequest => ({ layout: "grid_2x2", ...page === undefined ? {} : { page },
+    cells: [0, 1, 2, 3, 4].map(channel => ({ camera: `synthetic-cam${channel}`, lens: null })) });
+  const call = await value.provider.openNvrLayoutCall("synthetic-nvr", five());
+  assert.deepEqual(value.sensors(value.started), ["synthetic-cam0:stitch2"]);
+  const received: string[] = [];
+  call.output.on("data", (chunk: Buffer) => received.push(chunk.toString()));
+  value.sessionOutput(0).write("page 1");
+  const sizes: string[] = [];
+  call.onPictureSize?.((width, height) => sizes.push(`${width}x${height}`));
+  value.session(0).onPictureSize!(3840, 2160);
+  assert.deepEqual(sizes, ["3840x2160"], "the session's picture size reaches the view");
+  const late: string[] = [];
+  context.mock.getter(NvrRtcSession.prototype, "pictureSize", () => ({ width: 3840, height: 2160 }));
+  call.onPictureSize?.((width, height) => late.push(`${width}x${height}`));
+  assert.deepEqual(late, ["3840x2160"], "a listener added after the first picture hears the size at once");
+
+  const second = await call.switchTo!(five(2));
+  assert.deepEqual([second.page, second.pages, second.blanks], [2, 2, [1, 2, 3]]);
+  assert.deepEqual(value.switched, ["synthetic-cam4:stitch2"], "the same call shows page 2");
+  assert.deepEqual(value.switchTargets[0]!.sensor, { mode: 2, width: 3840, height: 2160, cells: [{ channel: 4, sensor: 0, index: 0 }] });
+  assert.deepEqual((value.switchTargets[0]!.cells as { camera: string }[]).map(cell => cell.camera), ["synthetic-cam4"]);
+  assert.equal(value.started.length, 1, "no new call");
+  assert.equal((call.output as PassThrough).writableEnded || call.output.destroyed, false, "the old page's end didn't end the viewers' stream");
+  value.sessionOutput(0).write("page 2");
+  await settle();
+  assert.deepEqual(received, ["page 1", "page 2"], "the viewers get both pages on one stream");
+  value.session(0).onPictureSize!(1920, 1080);
+  assert.deepEqual(sizes, ["3840x2160", "1920x1080"], "and the new page's size does too, on the same call");
+
+  const again = await call.switchTo!(five(2));
+  assert.equal(again.page, 2); assert.equal(value.switched.length, 1, "the page shown is not switched again");
+  await assert.rejects(call.switchTo!(five(3)), admission, "a page past the last is refused");
+  await assert.rejects(call.switchTo!({ layout: "grid_2x2", cells: [{ camera: "synthetic-cam0", lens: null }] }), admission, "another choice is not a page");
+  assert.equal((call.output as PassThrough).writableEnded, false, "a refused switch leaves the call as it was");
+  assert.equal((await call.switchTo!(five(1))).page, 1);
+  assert.deepEqual(value.switched, ["synthetic-cam4:stitch2", "synthetic-cam0:stitch2"]);
+
+  value.failSwitches(new NvrTrialError("video"));
+  await assert.rejects(call.switchTo!(five(2)));
+  await settle();
+  assert.equal((call.output as PassThrough).writableEnded || call.output.destroyed, true, "a failed switch ends the call");
+  assert.equal(value.closed.length, 1, "and hangs it up");
+});
+
+test("page changes run one at a time, in the order asked", async context => {
+  const value = await fixture(context, allChannels);
+  const ten = (page: number): NvrLayoutRequest => ({ layout: "single", page,
+    cells: [0, 1, 2].map(channel => ({ camera: `synthetic-cam${channel}`, lens: null })) });
+  const call = await value.provider.openNvrLayoutCall("synthetic-nvr", ten(1));
+  assert.deepEqual(value.sensors(value.started), ["synthetic-cam0:0"], "a single page is the camera's plain start");
+  const pages = await Promise.all([call.switchTo!(ten(2)), call.switchTo!(ten(3)), call.switchTo!(ten(1))]);
+  assert.deepEqual(pages.map(plan => plan.page), [2, 3, 1]);
+  assert.deepEqual(value.switched, ["synthetic-cam1:0", "synthetic-cam2:0", "synthetic-cam0:0"]);
+  assert.equal(value.switchTargets.every(target => target.cells === undefined), true, "each single page is a plain start");
+  await call.close(); await settle();
 });
 
 test("a layout alone hangs up when replaced, and the next waits for that hang-up before calling", async context => {

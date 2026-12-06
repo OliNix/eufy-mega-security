@@ -332,13 +332,25 @@
           "grid_3x3": "3x3-gitter"
         }
       },
-      "nvr_layout_cell": {
-        "name": "I layout",
+      "nvr_layout_page": {
+        "name": "Layoutside"
+      },
+      "nvr_layout_position": {
+        "name": "Layoutplads",
         "state": {
-          "off": "Fra",
-          "on": "Til",
-          "fixed": "Fast",
-          "movable": "Bevægelig"
+          "off": "Fra"
+        }
+      },
+      "nvr_layout_position_fixed": {
+        "name": "Layoutplads, fast linse",
+        "state": {
+          "off": "Fra"
+        }
+      },
+      "nvr_layout_position_movable": {
+        "name": "Layoutplads, bevægelig linse",
+        "state": {
+          "off": "Fra"
         }
       }
     },

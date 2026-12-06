@@ -577,12 +577,15 @@ start has its multi-view withdrawn, with one log line. Layouts are measured on o
 
 Each owned T8N00 also has an optional **Layout** camera, disabled in HA by default,
 that shows the cameras you choose as one native picture on one NVR call: one
-camera on its own, two or three stacked, four in a 2x2 or five to nine in a 3x3,
-chosen automatically or by its Layout select. The `set_nvr_layout` action and the
-per-camera In layout selects choose the cameras, and the camera's attributes carry
-the cell map a dashboard card needs. A new choice replaces the picture for every
-viewer. It counts as one call in the NVR's call limit. See
-[layouts on request](docs/NVR_LIVE_CONTROLS.md#layouts-on-request).
+camera on its own at its own size, two or three stacked, or a 2x2 or 3x3 grid,
+chosen automatically or by its Layout select. Each camera, or S4 lens, goes in a
+numbered square, with blank squares anywhere and as many pages as needed, all on
+the one call. The `set_nvr_layout` action and the per-camera Layout position
+selects choose the squares, the Layout page select turns the page, and the
+camera's attributes carry the page's cell map a dashboard card needs. Home
+Assistant keeps the choice in its own storage across restarts and updates. A
+change applies to every viewer. It counts as one call in the NVR's call limit.
+See [layouts on request](docs/NVR_LIVE_CONTROLS.md#layouts-on-request).
 
 ### Experimental fixed H.265 viewer resolution
 

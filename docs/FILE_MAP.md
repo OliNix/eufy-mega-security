@@ -69,7 +69,7 @@ If you are new to the project, read [`DEVELOPERS_START_HERE.md`](DEVELOPERS_STAR
 | `src/stream/stored-recordings.ts` | Reads standalone SoloCam SD events and finalizes and verifies saved MP4 media. |
 | `src/stream/homebase-ppcs.ts` | Short-lived local HomeBase 3 state, storage, acknowledgement, and readback command sessions. |
 | `src/stream/live-stream-manager.ts` | Shares a provider H.264 source, feeds FFmpeg for snapshots/clips, bounds recordings, and stops idle sessions. |
-| `src/stream/native-lens-views.ts` | Serves one S4 lens pane, one NVR's stitched multi-view, or its layout, from its own native NVR call, shared by that camera's viewers, and ends the call after the idle grace (the provider parks it while other calls on that NVR are in use). |
+| `src/stream/native-lens-views.ts` | Serves one S4 lens pane, one NVR's stitched multi-view, or its layout, from its own native NVR call, shared by that camera's viewers, and ends the call after the idle grace (the provider parks it while other calls on that NVR are in use). A layout view moves to another page on its call. |
 | `src/stream/shared-lens-views.ts` | Splits one admitted NVR Both feed into two optional 720p camera views for H.264 compatibility, with separate bounded outputs and retained pane images. |
 | `src/stream/jpeg-parser.ts` | Reassembles complete JPEG frames from arbitrary FFmpeg stdout chunks. |
 | `src/stream/media-input-bound.ts` | Keeps each FFmpeg child's unread camera input under two seconds, skipping a child that falls behind to the next keyframe. |
@@ -86,6 +86,7 @@ If you are new to the project, read [`DEVELOPERS_START_HERE.md`](DEVELOPERS_STAR
 | `custom_components/eufy_event_gateway/coordinator.py` | Polling recovery plus reconnecting SSE updates. |
 | `custom_components/eufy_event_gateway/entity.py` | Shared device registry information and availability for all entities. |
 | `custom_components/eufy_event_gateway/camera.py` | Retained-image cameras, temporary Home Assistant HLS handoffs, fresh snapshots, and clip actions. |
+| `custom_components/eufy_event_gateway/nvr_layouts.py` | Each NVR's layout choice (cameras in squares, layout, page) in the config entry's own storage, and the page count. |
 | `custom_components/eufy_event_gateway/live_card.py` | Serves the live view card and registers it with the Home Assistant frontend once per run. |
 | `custom_components/eufy_event_gateway/frontend/eufy-live-card.js` | The live view dashboard card: live video with the camera's existing control entities on top. Plain JavaScript, no build step. |
 | `custom_components/eufy_event_gateway/alarm_control_panel.py` | Code-free Away, Home, and Disarmed control with transient command progress. |

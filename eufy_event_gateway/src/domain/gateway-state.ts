@@ -20,6 +20,7 @@ import type {
   Detection,
   GatewayEvent,
   HomeBaseState,
+  NvrLayoutPictureState,
   SnapshotInfo,
   StreamState,
   PushDiagnostic,
@@ -158,6 +159,11 @@ export class GatewayState extends EventEmitter {
       });
     }
     return this.#emitCamera(identity.serial);
+  }
+
+  /** Tell listeners the picture size an NVR's open layout view sends now. Nothing is stored. */
+  reportNvrLayoutPicture(picture: NvrLayoutPictureState): void {
+    this.emit("event", { type: "nvr-layout-picture", nvrLayoutPicture: { ...picture } } satisfies GatewayEvent);
   }
 
   /** Add or replace one complete HomeBase state observation. */

@@ -63,6 +63,7 @@ class GatewayClient:
         self.live_view_handover_supported = False
         self.hls_view_idle_supported = False
         self.planned_hls_handover_supported = False
+        self.nvr_layout_pages_supported = False
         self._session = session
         self.base_url = base_url.rstrip("/")
         self._headers = {"Authorization": f"Bearer {api_token}"} if api_token else {}
@@ -167,6 +168,7 @@ class GatewayClient:
         self.live_view_handover_supported = payload.get("liveViewHandoverSupported") is True
         self.hls_view_idle_supported = payload.get("hlsViewIdleSupported") is True
         self.planned_hls_handover_supported = payload.get("plannedHlsHandoverSupported") is True
+        self.nvr_layout_pages_supported = payload.get("nvrLayoutPagesSupported") is True
         return [
             camera
             for camera in cameras
@@ -534,17 +536,24 @@ class GatewayClient:
             raise GatewayClientError("Gateway returned an invalid multi-view path")
         return self._url(path)
 
-    async def nvr_layout(self, station: str, layout: str, cells: list[tuple[str, str | None]]) -> dict[str, Any]:
-        """Place a layout of one NVR's cameras, returning its signed route and cell map.
+    async def nvr_layout(self, station: str, layout: str, cells: list[tuple[str, str | None, int | None]],
+                         page: int = 1) -> dict[str, Any]:
+        """Place one page of a layout choice on one NVR, returning its signed route and that page's cell map.
 
-        Nothing starts on the NVR until the route is opened. Every response must
-        name this NVR's own layout route, the native profile and one cell for
-        each camera asked for. A refusal keeps only the gateway's own message.
+        Each cell is a camera, its lens and its square (None lets the gateway
+        take the lowest free one). The route names the choice, not the page,
+        so it stays the same across pages; the gateway moves an open view of
+        the choice to the page asked for. Nothing starts on the NVR until the
+        route is opened. Every response must name this NVR's own layout route,
+        the native profile, and only cameras asked for. A refusal keeps only
+        the gateway's own message.
         """
         try:
             payload = await self._json(
                 f"/api/stations/{quote(station, safe='')}/layout-stream-token", method="POST",
-                payload={"layout": layout, "cells": [{"camera": camera, **({"lens": lens} if lens else {})} for camera, lens in cells]})
+                payload={"layout": layout, "page": page, "cells": [
+                    {"camera": camera, **({"lens": lens} if lens else {}), **({"square": square} if square is not None else {})}
+                    for camera, lens, square in cells]})
         except GatewayClientError as error:
             if error.status == 409:
                 raise GatewayClientError(str(error).removeprefix("Gateway returned HTTP 409: "), status=409) from None
@@ -563,19 +572,29 @@ class GatewayClient:
         if (not all(type(value) is int and value > 0 for value in grid)
                 or not all(type(value) is int and value > 0 if sized else value is None for value in dimensions)):
             raise invalid
-        asked = {camera for camera, _lens in cells}
+        per = grid[0] * grid[1]
+        shown, pages, blanks = payload.get("page"), payload.get("pages"), payload.get("blanks")
+        if (type(shown) is not int or shown != page or type(pages) is not int or pages < shown
+                or not isinstance(blanks, list) or not all(type(blank) is int and 0 <= blank < per for blank in blanks)
+                or len(set(blanks)) != len(blanks)):
+            raise invalid
+        asked = {camera for camera, _lens, _square in cells}
+        squares = {square for _camera, _lens, square in cells}
         placed = payload.get("cells")
-        if not isinstance(placed, list) or len(placed) != len(cells):
+        if not isinstance(placed, list) or not placed or len(placed) + len(blanks) != per:
             raise invalid
         map_cells = []
         for cell in placed:
             if (not isinstance(cell, dict) or cell.get("camera") not in asked or cell.get("lens") not in (None, "fixed", "movable")
+                    or type(cell.get("square")) is not int or None not in squares and cell["square"] not in squares
                     or not all(type(cell.get(key)) is int and cell[key] >= 0 for key in ("row", "column", "x", "y"))
                     or not all(type(cell.get(key)) is int and cell[key] > 0 if sized else cell.get(key) is None for key in ("width", "height"))):
                 raise invalid
-            map_cells.append({key: cell[key] for key in ("camera", "lens", "row", "column", "x", "y", "width", "height")})
+            map_cells.append({key: cell[key] for key in ("camera", "lens", "square", "row", "column", "x", "y", "width", "height")})
+        if len({(cell["row"], cell["column"]) for cell in map_cells}) != len(map_cells):
+            raise invalid
         return {"url": self._url(payload["path"]), "layout": payload["layout"], "width": dimensions[0], "height": dimensions[1],
-                "rows": grid[0], "columns": grid[1], "cells": map_cells}
+                "rows": grid[0], "columns": grid[1], "page": shown, "pages": pages, "blanks": list(blanks), "cells": map_cells}
 
     async def event_image(self, serial: str) -> bytes | None:
         """Read the latest event picture, returning None before one arrives."""
