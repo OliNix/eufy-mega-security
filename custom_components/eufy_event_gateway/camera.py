@@ -1306,8 +1306,15 @@ class EufyGatewayLayoutCamera(EufyStationEntity, Camera, RestoreEntity):
         return await self._async_layout_url()
 
     async def _async_layout_url(self) -> str | None:
-        """Ask the gateway to place the choice, keeping the cell map it answers with."""
-        choice = self._choice
+        """Ask the gateway to place the choice, keeping the cell map it answers with.
+
+        Every request moves the gateway's open view to the choice and page it
+        names, so one asked for while a change is being placed waits for that
+        change and names what it leaves. One that a change overtakes is
+        refused, so it can't put an old map, page, URL or square back.
+        """
+        async with self._lock:
+            choice = self._choice
         answer = await self._async_answer(choice)
         if choice is not self._choice:
             raise GatewayClientError("The NVR layout changed while its URL was being refreshed")

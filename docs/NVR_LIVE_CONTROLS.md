@@ -476,6 +476,11 @@ the current map from the camera rather than keeping its own.
   init it loaded shows the new size only once it reopens. Pages of one size
   never change size: every grid page is 3840x2160.
 - A change is refused while Home Assistant records the Layout camera.
+- Each stream URL request moves the gateway's open view to the choice and page
+  it names. So a request made while a change is being placed waits for the
+  change: a renewal, a re-source for a new size, or a viewer opening. A request
+  that a change overtakes is dropped, so it can't put an old map, page or URL
+  back.
 
 **The call budget.** The NVR has one layout call at a time. It counts as one
 call within the [call budget](#call-budget) beside the panes, the multi-view and
@@ -538,4 +543,5 @@ or hung up first, the picture size event,
 the fail-safe on a refused stitch, the signed route, and in Home Assistant the
 action, the selects and their swap rule, the storage across reloads and
 restarts, a camera that's away keeping its square, the move from restore data,
-the re-source on a new choice or picture size, and release on every exit.
+the re-source on a new choice or picture size, renewals and re-sources that a
+change overtakes or that wait for one, and release on every exit.

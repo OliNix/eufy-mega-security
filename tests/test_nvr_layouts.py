@@ -406,6 +406,86 @@ class LayoutCameraTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(camera.extra_state_attributes, current)
         self.assertEqual(current["layout"], "grid_3x3")
 
+    async def test_a_url_asked_during_a_change_waits_for_it_and_names_the_new_choice(self):
+        """The gateway moves its open view to every request, so a renewal mustn't overtake a change."""
+        camera = self.entity()
+        self.client.nvr_layout.return_value = answer("single", (("cam1", None, 1),))
+        await camera.async_set_nvr_layout(["camera.cam1"], layout="single")
+        asked, started, finish = [], asyncio.Event(), asyncio.Event()
+
+        async def respond(_station, layout, _squares, _page):
+            """Hold the change at the gateway until the renewal has been asked for."""
+            asked.append(layout)
+            if layout == "grid_3x3" and not finish.is_set():
+                started.set()
+                await finish.wait()
+            return answer(layout, url=layout) if layout != "single" else answer("single", (("cam1", None, 1),), url="single")
+
+        self.client.nvr_layout.side_effect = respond
+        change = asyncio.create_task(camera.async_set_nvr_layout(["camera.cam1", "camera.s4"], layout="grid_3x3"))
+        await asyncio.wait_for(started.wait(), timeout=1)
+        renewal = asyncio.create_task(camera.stream_source())
+        for _ in range(5):
+            await asyncio.sleep(0)
+        self.assertEqual(asked, ["grid_3x3"], "the renewal waits for the change rather than naming the choice it replaces")
+        finish.set()
+        await change
+        self.assertEqual(await renewal, "grid_3x3")
+        self.assertEqual(asked, ["grid_3x3", "grid_3x3"])
+
+    async def test_late_answers_cannot_put_an_old_page_url_or_square_back(self):
+        """A renewal, a new size's re-source or a square numbering that a change overtakes changes nothing."""
+        camera = self.entity()
+        pages = {1: answer("single", (("cam1", None, 1),), page=1, pages=2, url="page-1"),
+                 2: answer("single", (("cam2", None, 2),), page=2, pages=2, url="page-2")}
+        self.client.nvr_layout.side_effect = lambda _station, _layout, _squares, page: pages[page]
+        await camera.async_set_nvr_layout(["camera.cam1", "camera.cam2"], layout="single")
+        running = watched()
+        running.source = "current"
+        camera.stream = running
+        held, started, finish = {}, asyncio.Event(), asyncio.Event()
+
+        async def respond(_station, layout, squares, page):
+            """Hold the request named by held until the change has committed; answer the rest at once."""
+            if (layout, page) == held.get("request") and not finish.is_set():
+                started.set()
+                await finish.wait()
+                return held["answer"]
+            return pages[page] if layout == "single" else answer(url="new-choice")
+
+        async def overtake(late, change, request, stale):
+            started.clear()
+            finish.clear()
+            held.update(request=request, answer=stale)
+            task = asyncio.create_task(late)
+            await asyncio.wait_for(started.wait(), timeout=1)
+            try:
+                await change
+            finally:
+                finish.set()
+            return (await asyncio.gather(task, return_exceptions=True))[0]
+
+        self.client.nvr_layout.side_effect = respond
+        self.assertIsNone(await overtake(camera._async_refresh_stream_source(None), camera.async_set_page(2), ("single", 1), pages[1]))
+        self.assertEqual((camera.extra_state_attributes["page"], camera.layout_choice["page"], self.saved[-1][1]["page"]), (2, 2, 2))
+        self.assertEqual(running.source, "current", "the late renewal's page-1 URL isn't stored")
+
+        camera._picture_size = (1920, 1080)
+        camera.async_picture_size(3840, 2160)
+        await overtake(self.tasks.pop(0), camera.async_set_nvr_layout(["camera.cam1", "camera.s4"], layout="stacked_2"), ("single", 2),
+                       {**pages[2], "url": "stale-size"})
+        self.assertEqual(running.sources, ["new-choice"], "the late re-source doesn't point the stream back at the old choice")
+        self.assertEqual(camera.extra_state_attributes["layout"], "stacked_2")
+
+        camera._choice = {"layout": "single", "squares": [["cam2", None, None]], "page": 1}
+        before = len(self.saved)
+        late = await overtake(camera.stream_source(), camera.async_set_nvr_layout(["camera.s4"], layout="stacked_2"), ("single", 1),
+                       answer("single", (("cam2", None, 7),), url="stale"))
+        self.assertRegex(str(late), "layout changed")
+        self.assertEqual([entry[0] for entry in self.coordinator.nvr_layouts["nvr"]["squares"]], ["s4"])
+        self.assertTrue(all(choice["squares"][0][0] == "s4" for _station, choice in self.saved[before:]),
+                        "the late answer numbers no square of the choice it no longer names")
+
     async def test_a_view_coming_back_to_an_unwatched_stream_gets_a_fresh_url(self):
         camera = self.entity()
         await camera.async_set_nvr_layout(["camera.cam1"])
