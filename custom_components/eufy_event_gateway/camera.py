@@ -271,6 +271,20 @@ def _view_of(url: str) -> str | None:
     return dict(parse_qsl(urlsplit(url).query)).get(LIVE_VIEW_QUERY)
 
 
+async def _end_viewers(stream: Stream) -> None:
+    """Stop a stream by removing its outputs, as Home Assistant does when its worker ends.
+
+    Stream.stop drops the outputs without cleaning them up, so a player still
+    waiting for its first playlist would wait for good. A removed output wakes
+    it, and removing the last one stops the stream.
+    """
+    outputs = list(stream.outputs().values())
+    if not outputs:
+        await stream.stop()
+    for output in outputs:
+        await stream.remove_provider(output)
+
+
 def _with_view(url: str, view: str | None, handover: str | None = None) -> str:
     """Set the view and an optional one-time handover, preserving the signed token."""
     parts = urlsplit(url)
@@ -1420,7 +1434,7 @@ class EufyGatewayLayoutCamera(EufyStationEntity, Camera, RestoreEntity):
             if stream is not None and not same:
                 if answer is None:
                     self.stream = None
-                    await stream.stop()
+                    await _end_viewers(stream)
                 else:
                     # The gateway has moved the open view, and the stream on it, to the new choice; its URL is for
                     # the next start. The size baseline is kept, so a choice of another size stops the stream once
@@ -1468,7 +1482,7 @@ class EufyGatewayLayoutCamera(EufyStationEntity, Camera, RestoreEntity):
         recording = "recorder" in stream.outputs()
         if not recording and not stream.dynamic_stream_settings.preload_stream:
             if self.hass is not None and self.stream is stream:
-                await stream.stop()
+                await _end_viewers(stream)
             return
         try:
             source = await asyncio.wait_for(self._async_layout_url(), timeout=STREAM_URL_RENEWAL_TIMEOUT)
@@ -1478,7 +1492,7 @@ class EufyGatewayLayoutCamera(EufyStationEntity, Camera, RestoreEntity):
         if source is None or self.hass is None or self.stream is not stream:
             return
         if not recording:
-            await stream.stop()
+            await _end_viewers(stream)
         stream.update_source(source)
 
     async def async_camera_image(self, width: int | None = None, height: int | None = None) -> bytes:

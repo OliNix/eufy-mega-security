@@ -144,7 +144,7 @@ def layouts(disk=None):
 def namespace(registry):
     """Compile the real Layout camera, its legacy restore check and the platform's discovery."""
     tree = ast.parse((ROOT / "camera.py").read_text())
-    names = {"EufyGatewayLayoutCamera", "_legacy_layout_choice", "_layout_lens", "async_setup_entry", "_live_talkback_camera", "_shared_lens_profile"}
+    names = {"EufyGatewayLayoutCamera", "_legacy_layout_choice", "_layout_lens", "_end_viewers", "async_setup_entry", "_live_talkback_camera", "_shared_lens_profile"}
     shared = layouts()
 
     def features(value=0):
@@ -177,10 +177,20 @@ def answer(layout="stacked_2", cells=(("cam1", None, 1), ("s4", "movable", 2)), 
 
 
 def stream(outputs=None):
-    """A Home Assistant stream that keeps what the camera does to it."""
+    """A Home Assistant stream that keeps what the camera does to it; removing its last output stops it, as HA's does."""
     kept = {} if outputs is None else outputs
-    return SimpleNamespace(source=None, outputs=lambda: kept, available=True, stop=AsyncMock(), sources=[],
-                           update_source=None, dynamic_stream_settings=SimpleNamespace(preload_stream=False))
+    value = SimpleNamespace(source=None, outputs=lambda: kept, available=True, stop=AsyncMock(), sources=[], removed=[],
+                            update_source=None, dynamic_stream_settings=SimpleNamespace(preload_stream=False))
+
+    async def remove_provider(output):
+        for name, kept_output in list(kept.items()):
+            if kept_output is output:
+                value.removed.append(name)
+                del kept[name]
+        if not kept:
+            await value.stop()
+    value.remove_provider = remove_provider
+    return value
 
 
 def watched(outputs=None):
@@ -321,6 +331,7 @@ class LayoutCameraTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(camera._picture_size, (1920, 1080), "the gateway moves its view, so the size it showed stays the baseline")
         await camera.async_apply_choice({"layout": "auto", "squares": [], "page": 1})
         running.stop.assert_awaited_once()
+        self.assertEqual(running.removed, ["hls"], "its players are answered as it stops")
         self.assertIsNone(camera.stream, "no camera chosen: the stream stops")
         self.assertEqual((camera.supported_features, camera.extra_state_attributes), (0, {}))
         await camera.async_set_nvr_layout(["camera.cam1", "camera.cam2"], layout="single")
@@ -356,6 +367,7 @@ class LayoutCameraTests(unittest.IsolatedAsyncioTestCase):
         camera.async_picture_size(3840, 2160)
         await self.run_tasks()
         running.stop.assert_awaited_once()
+        self.assertEqual(running.removed, ["hls"], "its outputs are removed, which answers a player still waiting on one")
         self.assertEqual(running.sources, [], "it is stopped, never restarted on a new URL, whose restart a stop can be taken for")
         self.client.nvr_layout.assert_not_awaited()
         self.assertIs(camera.stream, running, "the next player starts it again, on a fresh URL")
