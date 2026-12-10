@@ -440,6 +440,15 @@ again after each restart: until a page has shown a camera alone, its page isn't
 held, and its viewers see the ramp (below). The NVR's own device list can't
 tell: it gives 3840x2160 for that NVR's 1080p cameras too.
 
+Through Home Assistant on that NVR, the 4K camera's page reached 3840x2160 within
+the wait on a fresh call and after a 1080p camera's page on the same call. After
+a 3840x2160 grid on the same call it didn't, in both runs tried: in the one
+that logged each size, the NVR sent 2304x1296, then 1920x1080, 1280x720,
+1920x1080 and 2304x1296 again, and reached 3840x2160 about 40 seconds after the
+switch. The wait can't cover that, as Home Assistant's stream gives up on a
+source that sends nothing for 30 seconds, so such a page changed size three or
+four times after its wait, each change a reopen (below).
+
 **The cell map.** The action returns the map of the page shown, keyed by the
 Layout camera's entity id, and the camera carries the same map as attributes:
 
