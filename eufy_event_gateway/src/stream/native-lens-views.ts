@@ -78,6 +78,8 @@ export class NativeLensView {
   #closed = false;
   #idle: NodeJS.Timeout | null = null;
   readonly #ready: Promise<void>;
+  readonly #reportSize: ((width: number, height: number) => void) | null;
+  #size: { readonly width: number; readonly height: number } | null = null;
 
   constructor(
     readonly lens: NativeView,
@@ -88,10 +90,15 @@ export class NativeLensView {
     private readonly onClose: (reason: NativeLensCloseReason) => void,
     onPictureSize?: (width: number, height: number) => void,
   ) {
+    this.#reportSize = onPictureSize ?? null;
     this.#ready = open().then(call => {
       if (this.#closed) { void call.close().catch(() => {}); return; }
       this.#call = call;
-      if (onPictureSize) call.onPictureSize?.((width, height) => { if (!this.#closed) onPictureSize(width, height); });
+      if (onPictureSize) call.onPictureSize?.((width, height) => {
+        if (this.#closed) return;
+        this.#size = { width, height };
+        onPictureSize(width, height);
+      });
       call.output.on("data", (chunk: Buffer) => this.#output(chunk));
       for (const event of ["end", "close", "error"]) call.output.once(event, () => this.close("source_ended"));
       if (!this.#clients.size) this.#scheduleIdle();
@@ -129,6 +136,9 @@ export class NativeLensView {
     response.once("close", leave); response.once("error", leave);
     const startup = this.cache.diagnostics.randomAccessPictures > 0 ? this.cache.startup : null;
     if (startup) this.#begin(response, startup);
+
+    // A viewer joining an open view hears the size it joins at: Home Assistant starting its stream again needs it.
+    if (this.#size) this.#reportSize?.(this.#size.width, this.#size.height);
     await this.#ready;
   }
 

@@ -432,6 +432,14 @@ then 2304x1296, then reached 3840x2160 after 3 to 20 seconds. A 1x1 stitch was
 measured too and isn't used: it held the 4K camera at 2304x1296, and made a
 1080p camera's picture a 3840x2160 upscale at four times the NVR's encoder load.
 
+So the page has one size, the gateway holds a single page's picture until it
+reaches the size that camera reached the last time a page showed it alone, or
+for 15 seconds after its first picture, and then sends it from that picture on.
+The gateway learns each camera's size, by lens, from its single pages, and
+again after each restart: until a page has shown a camera alone, its page isn't
+held, and its viewers see the ramp (below). The NVR's own device list can't
+tell: it gives 3840x2160 for that NVR's 1080p cameras too.
+
 **The cell map.** The action returns the map of the page shown, keyed by the
 Layout camera's entity id, and the camera carries the same map as attributes:
 
@@ -464,21 +472,26 @@ the current map from the camera rather than keeping its own.
   asked for with no view open is the page the next view opens on.
 - A **new choice** (other cameras, squares or layout) moves the open call to
   it in the same way, so the NVR is never left with no call between the two.
-  Home Assistant points its running stream at the new choice's route
-  (`Stream.update_source`), which joins the moved view, so open players carry
-  on, and the map changes with it. Choosing no camera stops the stream.
-- When the **picture's size changes** on the open view (a page of another size,
-  or a camera shown alone stepping up to its own size), the gateway says so, and
-  Home Assistant points its watched stream at the gateway again, so it restarts
-  at the new size. Home Assistant 2026.11 serves one `init.mp4` for a playlist,
-  the oldest kept segment's, so for five segments (about 35 seconds on that
-  NVR) after the restart it still serves the old size's. A player that keeps the
-  init it loaded shows the new size only once it reopens. Pages of one size
-  never change size: every grid page is 3840x2160.
+  Home Assistant's running stream is on the moved view, so it carries on and
+  only keeps the new choice's route for its next start, and the map changes
+  with it. Choosing no camera stops the stream.
+- When the **picture's size changes** on the open view (a page or choice of
+  another size, or a camera shown alone that wasn't held for its size), the
+  gateway says so, and Home Assistant stops its watched stream, so its players
+  open it again at the new size, on a fresh URL. A viewer joining the open view
+  hears the size it joins at, so the stream that opens again knows it. Home
+  Assistant 2026.11 can't carry a size change on one stream: it serves one
+  `init.mp4` for a playlist, the oldest kept segment's, and so served the old
+  size's for five segments (about 35 seconds on that NVR) after a restart on
+  the new size, which a player that keeps its init can't decode. A recording
+  can't open again, so its stream restarts at the new size instead, and a
+  preloaded stream is stopped and its worker restarted. Pages of one size never
+  change size: every grid page is 3840x2160, as is a 4K camera's page once
+  held.
 - A change is refused while Home Assistant records the Layout camera.
 - Each stream URL request moves the gateway's open view to the choice and page
   it names. So a request made while a change is being placed waits for the
-  change: a renewal, a re-source for a new size, or a viewer opening. A request
+  change: a renewal, a restart for a new size, or a viewer opening. A request
   that a change overtakes is dropped, so it can't put an old map, page or URL
   back.
 
@@ -539,9 +552,11 @@ before any call, the budget beside both panes and the multi-view, viewers
 sharing one call, a page change on the same call with its viewers carrying on,
 page changes in order, a failed page change ending the call, a new choice
 moving the open call, a view that can't move being replaced with its call parked
-or hung up first, the picture size event,
-the fail-safe on a refused stitch, the signed route, and in Home Assistant the
+or hung up first, the picture size event and its repeat to a viewer joining, a
+single page held for its camera's full size and how that size is learned, the
+fail-safe on a refused stitch, the signed route, and in Home Assistant the
 action, the selects and their swap rule, the storage across reloads and
 restarts, a camera that's away keeping its square, the move from restore data,
-the re-source on a new choice or picture size, renewals and re-sources that a
-change overtakes or that wait for one, and release on every exit.
+a new choice keeping its URL, the stop at a new picture size (and the restart
+of a recording or a preloaded stream), renewals and restarts that a change
+overtakes or that wait for one, and release on every exit.

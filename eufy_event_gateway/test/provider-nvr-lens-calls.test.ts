@@ -824,6 +824,42 @@ test("page changes run one at a time, in the order asked", async context => {
   await call.close(); await settle();
 });
 
+test("a camera's single page waits for the full size it reached alone before, learned from its pages, and a stitch waits for nothing", async context => {
+  const value = await fixture(context, allChannels);
+  const pages = (page: number): NvrLayoutRequest => ({ layout: "single", page, cells: [0, 1].map(channel => ({ camera: `synthetic-cam${channel}`, lens: null })) });
+  const fullSize = (options: Options | undefined): unknown => (options as { fullSize?: unknown } | undefined)?.fullSize;
+  const call = await value.provider.openNvrLayoutCall("synthetic-nvr", pages(1));
+  assert.equal(fullSize(value.started[0]), undefined, "nothing is known of a camera before a page has shown it alone");
+
+  // The first camera ramps up alone: each step raises what's known of it.
+  for (const [width, height] of [[1920, 1080], [2304, 1296], [3840, 2160]] as const) value.session(0).onPictureSize!(width, height);
+  await call.switchTo!(pages(2));
+  assert.equal(fullSize(value.switchTargets.at(-1)), undefined, "the second camera hasn't been shown alone yet");
+  value.session(0).onPictureSize!(1920, 1080);
+  await call.switchTo!(pages(1));
+  assert.deepEqual(fullSize(value.switchTargets.at(-1)), { width: 3840, height: 2160 }, "back on the first camera, its page waits for its full size");
+
+  // This time it came smaller, once the wait was over: a page's first size replaces what's known, so it isn't waited for again.
+  value.session(0).onPictureSize!(2304, 1296);
+  await call.switchTo!(pages(2));
+  assert.deepEqual(fullSize(value.switchTargets.at(-1)), { width: 1920, height: 1080 }, "the second camera's own size is known now");
+  await call.switchTo!(pages(1));
+  assert.deepEqual(fullSize(value.switchTargets.at(-1)), { width: 2304, height: 1296 });
+
+  // A stitch's size is its layout's: it waits for nothing and teaches nothing.
+  await call.switchTo!(layoutOf("grid_2x2", cam(0), cam(1)));
+  assert.equal(fullSize(value.switchTargets.at(-1)), undefined);
+  value.session(0).onPictureSize!(3840, 2160);
+  await call.switchTo!(pages(1));
+  assert.deepEqual(fullSize(value.switchTargets.at(-1)), { width: 2304, height: 1296 }, "the grid's size taught nothing of the first camera");
+  await call.close(); await settle();
+
+  // A call opened on a camera's single page asks for its full size from its first start.
+  const fresh = await value.provider.openNvrLayoutCall("synthetic-nvr", layoutOf("single", cam(1)));
+  assert.deepEqual(fullSize(value.started.at(-1)), { width: 1920, height: 1080 });
+  await fresh.close(); await settle();
+});
+
 test("a layout alone hangs up when replaced, and the next waits for that hang-up before calling", async context => {
   const value = await fixture(context, allChannels);
   await value.provider.openNvrLayoutCall("synthetic-nvr", layoutOf("auto", cam(0)));

@@ -271,20 +271,6 @@ def _view_of(url: str) -> str | None:
     return dict(parse_qsl(urlsplit(url).query)).get(LIVE_VIEW_QUERY)
 
 
-def _point_stream(stream: Stream, url: str) -> None:
-    """Point a stream at a new URL: a running one restarts on it at once, a stopped one keeps it for its next start.
-
-    Home Assistant's update_source leaves its fast-restart flag set when no
-    worker runs to take it, and the worker started later then treats the
-    stop that ends it as a restart, so that stop never finishes and the
-    stream can't be opened again.
-    """
-    if stream.outputs():
-        stream.update_source(url)
-    else:
-        stream.source = url
-
-
 def _with_view(url: str, view: str | None, handover: str | None = None) -> str:
     """Set the view and an optional one-time handover, preserving the signed token."""
     parts = urlsplit(url)
@@ -1218,11 +1204,13 @@ class EufyGatewayLayoutCamera(EufyStationEntity, Camera, RestoreEntity):
     as one native picture on one NVR call, passed through unconverted. A
     square with no camera is blank. Its attributes carry the page's cell map.
     The choice is Home Assistant's, kept in the entry's storage; the gateway
-    keeps none, and places nothing until the stream opens. A page change moves
-    the open call to that page. When the picture's size changes (a page or
-    choice of another size, or a camera shown alone stepping up to its own
-    size), Home Assistant's stream is pointed at the gateway again, so its
-    players carry on at the new size. The last change wins for every viewer.
+    keeps none, and places nothing until the stream opens. A page or a new
+    choice moves the open call, and its players carry on. When the picture's
+    size changes (a page or choice of another size), Home Assistant's stream
+    is stopped, so its players open it again at the new size. The gateway
+    holds a camera shown alone, for up to 15 seconds, until it reaches the
+    full size it reached before, so that camera's own ramp up to it isn't
+    seen. The last change wins for every viewer.
     """
 
     _attr_entity_registry_enabled_default = False
@@ -1405,10 +1393,10 @@ class EufyGatewayLayoutCamera(EufyStationEntity, Camera, RestoreEntity):
 
         A page of more than the choice has is moved to its last. Nothing is
         placed on the NVR here beyond moving an open view to the page or
-        choice on its call. A running stream is pointed at a new choice, so its
-        players carry on; with no camera chosen it stops. A recording refuses
-        a change without touching its stream, and any refusal leaves the choice
-        as it was.
+        choice on its call, so a running stream carries on as it is and keeps
+        a new choice's URL for its next start; with no camera chosen it stops.
+        A recording refuses a change without touching its stream, and any
+        refusal leaves the choice as it was.
         """
         async with self._lock:
             if not self.available:
@@ -1434,9 +1422,10 @@ class EufyGatewayLayoutCamera(EufyStationEntity, Camera, RestoreEntity):
                     self.stream = None
                     await stream.stop()
                 else:
-                    # The gateway has moved the open view to the new choice, which this URL joins. The size baseline
-                    # is kept, so a choice of another size still re-sources once its first picture has that size.
-                    _point_stream(stream, answer["url"])
+                    # The gateway has moved the open view, and the stream on it, to the new choice; its URL is for
+                    # the next start. The size baseline is kept, so a choice of another size stops the stream once
+                    # its first picture has that size.
+                    stream.source = answer["url"]
             self._map = self._cell_map(answer) if answer else None
             self.async_write_ha_state()
             self.coordinator.async_update_listeners()
@@ -1450,29 +1439,47 @@ class EufyGatewayLayoutCamera(EufyStationEntity, Camera, RestoreEntity):
 
     @callback
     def async_picture_size(self, width: int, height: int) -> None:
-        """Re-source a watched stream when the open view's picture changes size.
+        """Stop a watched stream when the open view's picture changes size, so its players open it again.
 
-        Home Assistant's stream can't follow a size change mid-stream, so the
-        stream is pointed at the gateway again, keeping its players, and joins
-        the view at the new size. The first size a view reports only sets the
-        baseline.
+        Home Assistant's HLS serves one init for a whole playlist, that of the
+        oldest segment it keeps, so a player that has loaded it can't follow a
+        size change. A stopped stream drops its segments and its token, and a
+        player that asks again starts it at the new size. The first size a
+        view reports only sets the baseline.
         """
         size, previous = (width, height), self._picture_size
         self._picture_size = size
         stream = self.stream
         if previous is None or previous == size or self.hass is None or stream is None or not stream.outputs():
             return
-        self.hass.async_create_task(self._async_resource(stream))
+        self.hass.async_create_task(self._async_reopen(stream))
 
-    async def _async_resource(self, stream: Stream) -> None:
-        """Restart the stream on a fresh URL of the same choice."""
+    async def _async_reopen(self, stream: Stream) -> None:
+        """Stop the stream at a new size; restart a recording or a preloaded one on a fresh URL instead.
+
+        A recording can't open again, so it carries on across the change.
+        Stopping a preloaded stream leaves its worker running, so that worker
+        restarts too, and the players that open again get the new size's init.
+        Any other stream is only stopped, and its next start renews the URL.
+        This camera never asks such a stream for update_source: a stop that
+        came before its worker took the restart would be taken for it, and
+        never finish.
+        """
+        recording = "recorder" in stream.outputs()
+        if not recording and not stream.dynamic_stream_settings.preload_stream:
+            if self.hass is not None and self.stream is stream:
+                await stream.stop()
+            return
         try:
             source = await asyncio.wait_for(self._async_layout_url(), timeout=STREAM_URL_RENEWAL_TIMEOUT)
         except (GatewayClientError, asyncio.TimeoutError):
             _LOGGER.debug("Layout URL for a new picture size unavailable, keeping the stream")
             return
-        if source is not None and self.hass is not None and self.stream is stream:
-            _point_stream(stream, source)
+        if source is None or self.hass is None or self.stream is not stream:
+            return
+        if not recording:
+            await stream.stop()
+        stream.update_source(source)
 
     async def async_camera_image(self, width: int | None = None, height: int | None = None) -> bytes:
         """Show the waiting picture: a layout has no retained still, and a still would need a call."""

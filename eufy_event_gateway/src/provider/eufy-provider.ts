@@ -726,8 +726,8 @@ interface NvrOwnCallEntry {
   readonly view: SharedLens | "multiview" | "layout"; readonly generation: number; session: NvrRtcSession | null;
   idleCall: NvrIdleCall | null; releasing: boolean;
 
-  /** The camera, lens or stitch this call shows, and any doorbells it wakes first, fixed at admission. */
-  readonly source: Pick<NvrSwitchTarget, "camera" | "channel" | "cameraType" | "sensor" | "cells" | "wake">;
+  /** The camera, lens or stitch this call shows, any doorbells it wakes first, and a single page's full size, fixed at admission. */
+  readonly source: Pick<NvrSwitchTarget, "camera" | "channel" | "cameraType" | "sensor" | "cells" | "wake" | "fullSize">;
 
   /** Log event prefix and the detail each line carries. */
   readonly event: "nvr_lens_call" | "nvr_multiview_call" | "nvr_layout_call"; readonly detail: string;
@@ -822,6 +822,13 @@ export class EufyProvider implements CameraProvider, CaptchaProvider {
   readonly #nvrTrials = new Map<string, NvrTrialEntry>();
   readonly #nvrOwnCalls = new Map<string, NvrOwnCallEntry>();
   readonly #nvrIdleCalls = new Map<string, Set<NvrIdleCall>>();
+
+  /**
+   * The full picture size each camera's lens reached when a layout page showed
+   * it alone, so the next such page holds its output until that size. Learned
+   * again after every gateway start.
+   */
+  readonly #nvrFullSizes = new Map<string, { readonly width: number; readonly height: number }>();
 
   /**
    * Gateway hang-ups still running on each T8N00. A hang-up there ends the
@@ -2622,7 +2629,18 @@ export class EufyProvider implements CameraProvider, CaptchaProvider {
     const station = entry.station.serial, choice = entry.layoutChoice!;
     let ended = false, attached: Readable | null = null, page = openedPage, switching: Promise<unknown> = Promise.resolve();
     const listeners: ((width: number, height: number) => void)[] = [];
-    session.onPictureSize = (width, height) => { for (const listener of listeners) try { listener(width, height); } catch {} };
+
+    // A page's first size replaces what was known for its camera, so a camera that no longer reaches it isn't waited
+    // for again, and the later steps of a ramp only raise it. A stitch's size is its layout's and teaches nothing.
+    let plain = this.#nvrPlainKey(entry.source), sized = false;
+    const learn = (width: number, height: number): void => {
+      if (!plain) return;
+      const known = this.#nvrFullSizes.get(plain);
+      if (!sized || !known || width * height > known.width * known.height) this.#nvrFullSizes.set(plain, { width, height });
+      sized = true;
+    };
+    session.onPictureSize = (width, height) => { learn(width, height); for (const listener of listeners) try { listener(width, height); } catch {} };
+    if (session.pictureSize) learn(session.pictureSize.width, session.pictureSize.height);
     const finish = (error?: unknown, release = true): void => {
       if (ended) return;
       ended = true; attached = null;
@@ -2652,20 +2670,22 @@ export class EufyProvider implements CameraProvider, CaptchaProvider {
       if (!another && answer.plan.page === page) return answer.plan;
       const devices = answer.cameras.map(serial => this.#devices.get(serial)!), first = devices[0]!;
       const source = { camera: first.serial, channel: first.channel!, cameraType: first.deviceType!, sensor: answer.plan.source,
-        ...typeof answer.plan.source === "object" ? { cells: devices.map(device => ({ camera: device.serial, channel: device.channel!, cameraType: device.deviceType! })) } : {} };
+        ...typeof answer.plan.source === "object" ? { cells: devices.map(device => ({ camera: device.serial, channel: device.channel!, cameraType: device.deviceType! })) }
+          : this.#nvrFullSize(first.serial, answer.plan.source) };
 
       // Another choice is kept before the switch, so the call stays admitted for what it shows next.
       if (another) { choice.request = request; choice.key = answer.key; }
 
       // The session ends its output for the old page; that end must not end the call.
       attached = null;
-      const { cells: _cells, ...binding } = entry.binding!;
+      const { cells: _cells, fullSize: _fullSize, ...binding } = entry.binding!;
+      plain = this.#nvrPlainKey(source); sized = false;
       let firstPicture: number;
       try { firstPicture = await session.switchCamera({ ...binding, ...source }); }
       catch (error) { finish(error); throw error; }
       page = answer.plan.page;
       attach(session.output);
-      logger.info(`${entry.event}_${another ? "choice" : "page"}_switched`, `layout=${answer.plan.layout} page=${page} pages=${answer.plan.pages} cells=${answer.plan.cells.length} first_video_ms=${firstPicture}`);
+      logger.info(`${entry.event}_${another ? "choice" : "page"}_switched`, `layout=${answer.plan.layout} page=${page} pages=${answer.plan.pages} cells=${answer.plan.cells.length}${nvrFullSizeDetail(source)} first_video_ms=${firstPicture}`);
       return answer.plan;
     };
     return { output, codec: () => session.codec, close: entry.release,
@@ -3025,6 +3045,17 @@ export class EufyProvider implements CameraProvider, CaptchaProvider {
       ? nvrStitchLenses(device.model, device.deviceType).length : 0;
   }
 
+  /** The camera and lens a single page shows alone, as its full size is kept; null for a stitch. */
+  #nvrPlainKey(source: Pick<NvrSwitchTarget, "camera" | "sensor">): string | null {
+    return typeof source.sensor === "number" ? JSON.stringify([source.camera, source.sensor]) : null;
+  }
+
+  /** A single page's hold for its camera's full size, once a page of that camera alone has shown it. */
+  #nvrFullSize(serial: string, sensor: 0 | 1): Pick<NvrSwitchTarget, "fullSize"> {
+    const fullSize = this.#nvrFullSizes.get(JSON.stringify([serial, sensor]));
+    return fullSize ? { fullSize } : {};
+  }
+
   /** Check a request's cameras and lenses against this NVR, then place them. */
   #placeNvrLayout(stationSerial: string, request: NvrLayoutRequest): NvrLayoutAnswer | { readonly refusal: NvrLayoutCallRefusal } {
     const station = this.#devices.get(stationSerial);
@@ -3070,10 +3101,11 @@ export class EufyProvider implements CameraProvider, CaptchaProvider {
     }
     const { plan, cameras } = answer, devices = cameras.map(serial => this.#devices.get(serial)!), first = devices[0]!;
     const choice = { request, key: answer.key };
+    const source = { camera: first.serial, channel: first.channel!, cameraType: first.deviceType!, sensor: plan.source,
+      ...typeof plan.source === "object" ? { cells: devices.map(device => ({ camera: device.serial, channel: device.channel!, cameraType: device.deviceType! })) }
+        : this.#nvrFullSize(first.serial, plan.source) };
     return this.#admitNvrOwnCall({ key, device: station, station, view: "layout", event: "nvr_layout_call", layoutChoice: choice,
-      detail: `layout=${plan.layout} cells=${plan.cells.length}`,
-      source: { camera: first.serial, channel: first.channel!, cameraType: first.deviceType!, sensor: plan.source,
-        ...typeof plan.source === "object" ? { cells: devices.map(device => ({ camera: device.serial, channel: device.channel!, cameraType: device.deviceType! })) } : {} },
+      detail: `layout=${plan.layout} cells=${plan.cells.length}${nvrFullSizeDetail(source)}`, source,
       admitted: () => {
         const now = this.#placeNvrLayout(stationSerial, choice.request);
         return !("refusal" in now) && now.key === choice.key;
@@ -9322,6 +9354,11 @@ function safeLogModel(value: string): string {
 
 function safeLabel(value: string | null | undefined): string | null {
   return safeValue(value, 100);
+}
+
+/** The full size a single page holds its output for, as a log detail. */
+function nvrFullSizeDetail(source: Pick<NvrSwitchTarget, "camera" | "fullSize">): string {
+  return source.fullSize ? ` full_size=${source.fullSize.width}x${source.fullSize.height}` : "";
 }
 
 /** Keep diagnostic counters independent of wire or account content. */

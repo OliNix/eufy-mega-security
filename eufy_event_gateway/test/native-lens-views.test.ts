@@ -247,6 +247,8 @@ test("a page or another choice moves the open view on the same call, and a new v
       "each picture size the view sends is a gateway event");
     const next = new Viewer();
     await manager.addNativeLayoutClient("station", { layout: "single", cells }, "choice", next);
+    assert.deepEqual(events.at(-1), events[0], "a viewer joining the open view hears the size it joins at");
+    assert.equal(events.length, 2);
     assert.equal(opened.length, 1, "a route of another choice moves the open view back, on the same call");
     assert.deepEqual(switched.at(-1), { layout: "single", cells });
     assert.equal(joined.destroyed, false, "and the viewers already there carry on");

@@ -24,7 +24,9 @@ function application(command: number, segment: number, body: Buffer): Buffer {
 // answers nothing at all, or sends no picture the first time only.
 type Mode = 'video' | 'silent-second-camera' | 'wrong-second-camera' | 'silent-wake' | 'refused-wake' | 'mute-wake' | 'once-silent-wake';
 
-async function fixture(mode: Mode, observer = false, options: Partial<NvrRtcOptions> = {}) {
+// Each start's pictures carry the size `size` gives for its picture count and its start count (from 1) in their media header.
+async function fixture(mode: Mode, observer = false, options: Partial<NvrRtcOptions> = {},
+  size: (picture: number, start: number) => readonly [number, number] = () => [320, 180]) {
   const server = new WebSocketServer({ host: "127.0.0.1", port: 0 });
   await once(server, 'listening');
   const port = (server.address() as { port: number }).port;
@@ -34,7 +36,7 @@ async function fixture(mode: Mode, observer = false, options: Partial<NvrRtcOpti
   const generated = spawnSync('ffmpeg', ['-v', 'error', '-f', 'lavfi', '-i', 'testsrc2=size=320x180:rate=10', '-t', '2', '-c:v', 'libx264', '-preset', 'ultrafast', '-g', '1', '-frames:v', '1', '-f', 'h264', 'pipe:1']);
   assert.equal(generated.status, 0, generated.stderr.toString());
   const requests: { command: number; channel?: number; sensor?: number; at: number; start?: Record<string, unknown> }[] = [], receiver = new NvrPtcsReassembler();
-  let reply = 0, transport = 0, videoSequence = 0, starts = 0, wakes = 0, sender: NodeJS.Timeout | undefined;
+  let reply = 0, transport = 0, videoSequence = 0, starts = 0, wakes = 0, videoStarts = 0, sender: NodeJS.Timeout | undefined;
   peer.onDataChannel.subscribe(channel => {
     if (channel.label !== 'WebrtcDataChannel') return;
     channel.onmessage = event => {
@@ -59,9 +61,11 @@ async function fixture(mode: Mode, observer = false, options: Partial<NvrRtcOpti
 
       // Each camera's encoder and transport start again from zero.
       videoSequence = 0; transport = 0;
+      const start = ++videoStarts;
       sender = setInterval(() => {
+        const [width, height] = size(videoSequence, start);
         const media = Buffer.alloc(22 + generated.stdout.length); media.writeUInt32LE(generated.stdout.length, 0);
-        media[4] = 1; media.writeUInt16LE(videoSequence, 6); media[8] = 10; media.writeUInt16LE(320, 10); media.writeUInt16LE(180, 12);
+        media[4] = 1; media.writeUInt16LE(videoSequence, 6); media[8] = 10; media.writeUInt16LE(width, 10); media.writeUInt16LE(height, 12);
         media.writeBigUInt64LE(BigInt(videoSequence++) * 2000n, 14); generated.stdout.copy(media, 22);
         const frame = application(1300, 0, media); frame[12] = 101; frame[14] = 1;
         for (const packet of nvrPackets(frame, transport++, Date.now(), 2)) channel.send(packet);
@@ -139,6 +143,62 @@ test('a switch ends the old output, restarts framing and reports the new camera 
     assert.equal(value.session.stats.rejected, 0);
     await new Promise(resolve => setTimeout(resolve, 200));
     assert.equal(value.session.switchable, true);
+  } finally { await value.close(); }
+});
+
+test('a switch held for its camera\'s full size goes on at its first picture, and delivers and reports nothing smaller', { timeout: 30000 }, async () => {
+
+  // The first camera comes at 320x180. The next ramps up, as the NVR does a 4K camera: 480x270, then 640x360 from its tenth picture.
+  const value = await fixture('video', false, {}, (picture, start) => start === 1 ? [320, 180] : picture < 10 ? [480, 270] : [640, 360]);
+  try {
+    await value.started();
+    const sizes: string[] = [];
+    value.session.onPictureSize = (width, height) => sizes.push(`${width}x${height}`);
+    let received = 0;
+    await value.session.switchCamera({ ...value.target(output => { output.on('data', (chunk: Buffer) => { received += chunk.length; }); }),
+      fullSize: { width: 640, height: 360 } });
+    assert.equal(received + value.session.output.readableLength, 0, 'the first picture lets the switch go on, but its output waits');
+    assert.equal(value.session.switchable, true, 'so another page can follow at once');
+    while (!sizes.length) await new Promise(resolve => setTimeout(resolve, 20));
+    assert.deepEqual(sizes, ['640x360'], 'the smaller size of the ramp is never reported');
+    assert.ok(value.session.stats.video > 10, 'it came after the smaller pictures');
+    await new Promise(resolve => setTimeout(resolve, 100));
+    assert.ok(received > 0, 'and the output starts at the full size');
+  } finally { await value.close(); }
+});
+
+test('a fresh call held for its full size counts its first picture as arrived, and reports only the full size', { timeout: 30000 }, async () => {
+  const value = await fixture('video', false, { fullSize: { width: 640, height: 360 } }, picture => picture < 10 ? [320, 180] : [640, 360]);
+  try {
+    const sizes: string[] = [];
+    value.session.onPictureSize = (width, height) => sizes.push(`${width}x${height}`);
+    await value.started();
+    while (!sizes.length) await new Promise(resolve => setTimeout(resolve, 20));
+    assert.deepEqual(sizes, ['640x360']);
+    assert.ok(value.session.stats.video > 10);
+  } finally { await value.close(); }
+});
+
+test('a held start shows the size it has once the wait is over, and the next camera isn\'t held for it', { timeout: 30000 }, async () => {
+  let ahead = 0;
+  const value = await fixture('video', false, { videoProgressNow: () => performance.now() + ahead }, (_picture, start) => start === 2 ? [480, 270] : [320, 180]);
+  try {
+    await value.started();
+    const sizes: string[] = [];
+    value.session.onPictureSize = (width, height) => sizes.push(`${width}x${height}`);
+    await value.session.switchCamera({ ...value.target(output => output.resume()), fullSize: { width: 640, height: 360 } });
+    await new Promise(resolve => setTimeout(resolve, 300));
+    assert.deepEqual(sizes, [], 'a camera that doesn\'t reach the size is held while the wait lasts');
+    ahead = 16_000;
+    while (!sizes.length) await new Promise(resolve => setTimeout(resolve, 20));
+    assert.deepEqual(sizes, ['480x270'], 'then it starts at the size it has');
+    while (!value.session.switchable) await new Promise(resolve => setTimeout(resolve, 20));
+
+    // No full size is asked for the next camera, and the last one's isn't kept.
+    let received = 0;
+    await value.session.switchCamera(value.target(output => { output.on('data', (chunk: Buffer) => { received += chunk.length; }); }));
+    assert.ok(received + value.session.output.readableLength > 0, 'its first picture reaches its output at once');
+    assert.deepEqual(sizes, ['480x270', '320x180']);
   } finally { await value.close(); }
 });
 

@@ -52,6 +52,13 @@ const XZYH = Buffer.from("XZYH");
 // The slowest measured camera, a doorbell, gave its first picture in 3.4 seconds.
 const SWITCH_PICTURE_MILLISECONDS = 8_000;
 
+// A plain start held for its full size starts its output at the size it has by
+// then. A T8N00 ramped a 4K camera to 3840x2160 5 to 6 seconds after a start on a
+// running call and 11 seconds after a fresh one. Home Assistant's stream gives up
+// on a source that sends nothing for 30 seconds, which must also cover placing
+// a fresh call.
+const FULL_SIZE_WAIT_MILLISECONDS = 15_000;
+
 // A doorbell that sends no picture, no receipt or a refusal to its first wake is
 // stopped and started once more on the same call. Each start has the window above,
 // so a wake costs at most two windows and two stops before the stitched start.
@@ -175,6 +182,14 @@ export interface NvrRtcOptions {
    * null when none came in time, and how many starts it took (1, or 2 after a retry).
    */
   readonly onWake?: (firstPicture: number | null, attempts: number) => void;
+
+  /**
+   * A plain start's full picture size, as this camera last reached it. Its
+   * output is held, with its pictures still counted as arrived, until a
+   * picture this size or larger, or for FULL_SIZE_WAIT_MILLISECONDS after the
+   * first picture, so a camera the NVR ramps up reaches its viewers at one size.
+   */
+  readonly fullSize?: { readonly width: number; readonly height: number };
   readonly administrator: string;
 
   /** Freshly bound administrator display name required by the closed guard command. */
@@ -203,9 +218,10 @@ export interface NvrRtcOptions {
   readonly maximumLifetimeMilliseconds?: number | null;
 
   /**
-   * Monotonic rolling-video lease clock. Omission uses performance.now.
-   * Tests may advance this budget without ageing real transport fragments,
-   * signalling deadlines or finite trials. The session owns all expiry timers.
+   * Monotonic rolling-video lease clock, which also times a held start's wait
+   * for its full size. Omission uses performance.now. Tests may advance this
+   * budget without ageing real transport fragments, signalling deadlines or
+   * finite trials. The session owns all expiry timers.
    */
   readonly videoProgressNow?: () => number;
 
@@ -223,8 +239,8 @@ export interface NvrRtcOptions {
 }
 
 /** The camera a live call moves to, and the provider ownership that moves with it. */
-export type NvrSwitchTarget = Pick<NvrRtcOptions, "camera" | "channel" | "cameraType" | "sensor" | "cells" | "wake" | "onWake" | "liveControls"
-  | "panReceiptOnly" | "signal" | "current" | "ready" | "audio" | "onEffectiveMode" | "onTimings">;
+export type NvrSwitchTarget = Pick<NvrRtcOptions, "camera" | "channel" | "cameraType" | "sensor" | "cells" | "wake" | "onWake" | "fullSize"
+  | "liveControls" | "panReceiptOnly" | "signal" | "current" | "ready" | "audio" | "onEffectiveMode" | "onTimings">;
 
 interface PendingRequest {
   readonly strict?: boolean;
@@ -487,6 +503,7 @@ export class NvrRtcSession {
   #videoSequence: number | null = null;
   #pictureSize: { readonly width: number; readonly height: number } | null = null;
   #bootstrapped = false;
+  #fullSizeBy: number | null = null;
   #readyResolve: (() => void) | null = null;
   #readyReject: ((error: Error) => void) | null = null;
   #heartbeat: NodeJS.Timeout | null = null;
@@ -690,13 +707,13 @@ export class NvrRtcSession {
     const observer = this.canTakeOver(this.options.station);
     const parked = !observer && this.idle;
     if (!observer && !parked && !this.switchable) throw new NvrTrialError("admission");
-    const { cells: _previousCells, wake: _previousWake, onWake: _previousOnWake, ...binding } = this.options;
+    const { cells: _previousCells, wake: _previousWake, onWake: _previousOnWake, fullSize: _previousFullSize, ...binding } = this.options;
     if (!nvrCellsBound({ ...binding, ...target, modeObserver: false })) throw new NvrTrialError("admission");
     this.#switching = true;
     this.#parked = false;
     this.options.signal.removeEventListener("abort", this.#externalAbort);
 
-    // The observer's own mode callback must not survive into the view, nor a stitch's cells or wakes into a single camera.
+    // The observer's own mode callback must not survive into the view, nor a stitch's cells or wakes, or a held size, into another camera.
     this.options = { ...binding, ...target, ...observer ? { modeObserver: false, onEffectiveMode: target.onEffectiveMode } : {} };
     this.options.signal.addEventListener("abort", this.#externalAbort, { once: true });
     const previous = this.#output, previousAudio = this.#audioOutput;
@@ -736,7 +753,7 @@ export class NvrRtcSession {
   #resetVideo(): void {
     this.#cache = new VideoParameterSetCache();
     this.#codec = null; this.#videoSequence = null;
-    this.#bootstrapped = false; this.#startVideoObserved = false; this.#settingsFlight = null;
+    this.#bootstrapped = false; this.#startVideoObserved = false; this.#settingsFlight = null; this.#fullSizeBy = null;
     this.#reassembler.clear(); this.#lastSequence.clear(); this.#audioSequences.clear(); this.#reorder.clear(); this.#reorderBytes = 0;
   }
 
@@ -1550,6 +1567,40 @@ export class NvrRtcSession {
     };
   }
 
+  /** This camera's picture has come: the start and a switch waiting on it may go on. */
+  #pictureArrived(): void {
+    this.#startVideoObserved = true;
+    this.#switchPicture?.resolve();
+    const pending = this.#pending;
+    if (pending?.command === 1003 && pending.pictureGrace) {
+      this.#guard();
+      this.#pending = null;
+      clearTimeout(pending.timer);
+      pending.resolve({});
+    }
+  }
+
+  /**
+   * True while this start's output waits for its full size. The NVR ramps a 4K
+   * camera's plain start from 1920x1080 through 2304x1296 to 3840x2160, and
+   * Home Assistant's players can't follow a size change, so the output starts
+   * at a picture of the full size or larger, or at whatever size it has once
+   * the wait is over. A fresh call's first-frame timer then covers the wait.
+   */
+  #heldForFullSize(video: { readonly width: number; readonly height: number }): boolean {
+    const full = this.options.fullSize;
+    if (!full || video.width * video.height >= full.width * full.height) return false;
+    const now = this.options.videoProgressNow?.() ?? performance.now();
+    if (this.#fullSizeBy === null) {
+      this.#fullSizeBy = now + FULL_SIZE_WAIT_MILLISECONDS;
+      if (this.#firstFrame) {
+        clearTimeout(this.#firstFrame);
+        this.#firstFrame = setTimeout(() => this.#fail("video"), FULL_SIZE_WAIT_MILLISECONDS + 5_000);
+      }
+    }
+    return now < this.#fullSizeBy;
+  }
+
   /** Renew only after usable video reaches the caller-owned output. */
   #renewVideoProgress(): void {
     if (this.#maximumLifetimeMilliseconds !== null) return;
@@ -1745,6 +1796,10 @@ export class NvrRtcSession {
       if (!this.#bootstrapped) {
         const startup = this.#cache.startup;
         if (!startup) return;
+        if (this.#heldForFullSize(video)) {
+          if (hasCodedPicture(video.bytes, video.codec)) this.#pictureArrived();
+          return;
+        }
         this.#bootstrapped = true;
         if (this.#firstFrame) clearTimeout(this.#firstFrame);
         this.#markTiming("firstVideo");
@@ -1760,17 +1815,7 @@ export class NvrRtcSession {
         this.#pictureSize = { width: video.width, height: video.height };
         try { this.onPictureSize?.(video.width, video.height); } catch { /* A listener must never stop the video. */ }
       }
-      if (picture) {
-        this.#startVideoObserved = true;
-        this.#switchPicture?.resolve();
-        const pending = this.#pending;
-        if (pending?.command === 1003 && pending.pictureGrace) {
-          this.#guard();
-          this.#pending = null;
-          clearTimeout(pending.timer);
-          pending.resolve({});
-        }
-      }
+      if (picture) this.#pictureArrived();
       if (this.#maximumLifetimeMilliseconds === null && picture) this.#renewVideoProgress();
       return;
     }

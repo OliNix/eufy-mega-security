@@ -144,7 +144,7 @@ def layouts(disk=None):
 def namespace(registry):
     """Compile the real Layout camera, its legacy restore check and the platform's discovery."""
     tree = ast.parse((ROOT / "camera.py").read_text())
-    names = {"EufyGatewayLayoutCamera", "_legacy_layout_choice", "_layout_lens", "_point_stream", "async_setup_entry", "_live_talkback_camera", "_shared_lens_profile"}
+    names = {"EufyGatewayLayoutCamera", "_legacy_layout_choice", "_layout_lens", "async_setup_entry", "_live_talkback_camera", "_shared_lens_profile"}
     shared = layouts()
 
     def features(value=0):
@@ -298,7 +298,7 @@ class LayoutCameraTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.coordinator.nvr_layouts["nvr"]["squares"], [["cam1", None, 1]])
         self.assertEqual(len(self.saved), 1)
 
-    async def test_a_new_choice_re_sources_every_viewer_a_page_moves_on_the_call_and_a_recording_refuses(self):
+    async def test_a_new_choice_or_page_moves_every_viewer_on_the_call_and_a_recording_refuses(self):
         camera = self.entity()
         await camera.async_set_nvr_layout(["camera.cam1", "camera.cam2"], layout="single")
         running = watched()
@@ -315,7 +315,8 @@ class LayoutCameraTests(unittest.IsolatedAsyncioTestCase):
         self.client.nvr_layout.return_value = answer(url="new-choice")
         camera._picture_size = (1920, 1080)
         await camera.async_set_nvr_layout(["camera.cam1", "camera.s4"])
-        self.assertEqual(running.sources, ["new-choice"], "a new choice points the running stream at it, so players carry on")
+        self.assertEqual(running.sources, [], "the gateway moved the open view, so the running stream carries on without a restart")
+        self.assertEqual(running.source, "new-choice", "and keeps the new choice's URL for its next start")
         self.assertIs(camera.stream, running)
         self.assertEqual(camera._picture_size, (1920, 1080), "the gateway moves its view, so the size it showed stays the baseline")
         await camera.async_apply_choice({"layout": "auto", "squares": [], "page": 1})
@@ -342,27 +343,48 @@ class LayoutCameraTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(stopped.source, "new-choice", "its next start opens the new choice")
         self.assertIs(camera.stream, stopped)
 
-    async def test_a_new_picture_size_re_sources_a_watched_stream_on_a_fresh_url(self):
+    async def test_a_new_picture_size_stops_a_watched_stream_for_its_players_to_open_again(self):
         camera = self.entity()
         await camera.async_set_nvr_layout(["camera.cam1"])
         running = watched()
         camera.stream = running
+        self.client.nvr_layout.reset_mock()
         self.client.nvr_layout.return_value = answer(url="fresh")
         camera.async_picture_size(1920, 1080)
         camera.async_picture_size(1920, 1080)
         self.assertEqual(self.tasks, [], "the first size a view reports is the baseline, and the same size changes nothing")
         camera.async_picture_size(3840, 2160)
         await self.run_tasks()
-        self.assertEqual(running.sources, ["fresh"], "a camera alone stepping up to its own size restarts the stream at that size")
+        running.stop.assert_awaited_once()
+        self.assertEqual(running.sources, [], "it is stopped, never restarted on a new URL, whose restart a stop can be taken for")
+        self.client.nvr_layout.assert_not_awaited()
+        self.assertIs(camera.stream, running, "the next player starts it again, on a fresh URL")
         idle = stream()
         camera.stream = idle
         camera.async_picture_size(1920, 1080)
         self.assertEqual(self.tasks, [], "an unwatched stream starts at whatever size it joins")
-        camera.stream = running
+
+        # A recording can't open again, so it carries on across the change on a fresh URL.
+        recording = watched({"hls": object(), "recorder": object()})
+        camera.stream = recording
+        camera.async_picture_size(3840, 2160)
+        await self.run_tasks()
+        self.assertEqual((recording.sources, recording.stop.await_count), (["fresh"], 0))
+
+        # A preloaded stream keeps its worker when stopped, so the worker restarts too, after the stop.
+        preloaded = watched()
+        preloaded.dynamic_stream_settings.preload_stream = True
+        steps = []
+        preloaded.stop.side_effect = lambda: steps.append("stop")
+        preloaded.update_source = lambda url: steps.append(url)
+        camera.stream = preloaded
+        camera.async_picture_size(1920, 1080)
+        await self.run_tasks()
+        self.assertEqual(steps, ["stop", "fresh"], "its players open again and get the new size's init")
         self.client.nvr_layout.side_effect = GatewayError("Gateway returned HTTP 500", status=500)
         camera.async_picture_size(3840, 2160)
         await self.run_tasks()
-        self.assertEqual(running.sources, ["fresh"], "with no URL the stream is kept")
+        self.assertEqual(steps, ["stop", "fresh"], "with no URL a preloaded stream is kept as it is")
 
     async def test_a_camera_the_nvr_cant_show_now_keeps_its_square_and_shows_blank(self):
         camera = self.entity()
@@ -434,7 +456,7 @@ class LayoutCameraTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(asked, ["grid_3x3", "grid_3x3"])
 
     async def test_late_answers_cannot_put_an_old_page_url_or_square_back(self):
-        """A renewal, a new size's re-source or a square numbering that a change overtakes changes nothing."""
+        """A renewal, a preloaded stream's restart at a new size or a square numbering that a change overtakes changes nothing."""
         camera = self.entity()
         pages = {1: answer("single", (("cam1", None, 1),), page=1, pages=2, url="page-1"),
                  2: answer("single", (("cam2", None, 2),), page=2, pages=2, url="page-2")}
@@ -470,12 +492,15 @@ class LayoutCameraTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((camera.extra_state_attributes["page"], camera.layout_choice["page"], self.saved[-1][1]["page"]), (2, 2, 2))
         self.assertEqual(running.source, "current", "the late renewal's page-1 URL isn't stored")
 
+        running.dynamic_stream_settings.preload_stream = True
         camera._picture_size = (1920, 1080)
         camera.async_picture_size(3840, 2160)
         await overtake(self.tasks.pop(0), camera.async_set_nvr_layout(["camera.cam1", "camera.s4"], layout="stacked_2"), ("single", 2),
                        {**pages[2], "url": "stale-size"})
-        self.assertEqual(running.sources, ["new-choice"], "the late re-source doesn't point the stream back at the old choice")
+        self.assertEqual((running.sources, running.source, running.stop.await_count), ([], "new-choice", 0),
+                         "the late restart doesn't point the stream back at the old choice, which keeps the new choice's URL")
         self.assertEqual(camera.extra_state_attributes["layout"], "stacked_2")
+        running.dynamic_stream_settings.preload_stream = False
 
         camera._choice = {"layout": "single", "squares": [["cam2", None, None]], "page": 1}
         before = len(self.saved)
