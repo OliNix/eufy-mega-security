@@ -414,7 +414,9 @@ start on the call:
 Every size keeps each cell 16:9 on whole pixels within H.265 level 5.1. On one
 T8N00 the stacked and grid layouts ran through the Layout camera at about
 20 fps, with each camera in the cell its map gives: two and three stacked at
-1920x2160 and 1920x3240, and the 2x2 and 3x3 at 3840x2160.
+1920x2160 and 1920x3240, and the 2x2 and 3x3 at 3840x2160. A camera alone came
+at 1920x1080 from its first picture, a 4K camera and a 1080p camera alike, at
+encoder load 8 (a 3840x2160 grid's is 33).
 The 4x4 isn't offered: its 960x540 cells degrade the picture too much. Pages of
 3x3 carry any number of cameras instead.
 
@@ -425,19 +427,25 @@ last cell, a 2x2 with only its last cell empty, and the spare cells after the
 last camera of a 2x2, three stacked and a 3x3, and, through the Layout camera,
 a blank first of two stacked and a blank in the middle of three stacked.
 
-A camera shown alone is a stitch of one cell at 1920x1080 (`stitch_mode` 1
-with a `stitch_resolution`), not the camera's own start, so every page of a
-layout has one size and turning the page never changes it. Home Assistant's
-camera dialog can't follow a size change (below), and a camera's own start
-doesn't keep one size: on that NVR a 4K camera's began at 1920x1080, then
-2304x1296, and reached 3840x2160 after 3 to 20 seconds, or about 40 seconds
-after a 3840x2160 grid on the same call, dipping to 1280x720 on the way. The
-NVR's own device list can't tell which cameras are 4K either: it gives
-3840x2160 for that NVR's 1080p cameras too. So a 4K camera shows at 1080p in
-the Layout camera, and its own camera entity still plays it at 4K. A 1x1 stitch
-at 3840x2160 was measured too and isn't used: it held the 4K camera at
-2304x1296, and made a 1080p camera's picture a 3840x2160 upscale at four times
-the NVR's encoder load.
+A camera shown alone is a stitch of one cell at 1920x1080 (`stitch_mode` 1 with
+a `stitch_resolution`), not the camera's own start, so every page of a layout
+is asked for at one size. Home Assistant's camera dialog can't follow a size
+change (below), and a camera's own start doesn't keep one size: on that NVR a
+4K camera's began at 1920x1080, then 2304x1296, and reached 3840x2160 after 3
+to 20 seconds, or about 40 seconds after a 3840x2160 grid on the same call,
+dipping to 1280x720 on the way. The NVR's own device list can't tell which
+cameras are 4K either: it gives 3840x2160 for that NVR's 1080p cameras too. So
+a 4K camera shows at 1080p in the Layout camera, and its own camera entity
+still plays it at 4K. Through Home Assistant's camera dialog on that NVR,
+turning the page between a 4K camera alone and a 1080p camera alone played on
+with no stop. One exception: right after a 3840x2160 grid on the same call, the
+4K camera alone came at 1920x1080 for one or two seconds and then at 1280x720,
+each of the three times it was tried, and stayed there until another camera's
+page was shown. The 1080p camera alone came at 1920x1080 after a grid. Turning
+the page from that 1280x720 page to a 1920x1080 one is a size change, so the
+stream stops once (below). A 1x1 stitch at 3840x2160 was measured too and isn't
+used: it held the 4K camera at 2304x1296, and made a 1080p camera's picture a
+3840x2160 upscale at four times the NVR's encoder load.
 
 **The cell map.** The action returns the map of the page shown, keyed by the
 Layout camera's entity id, and the camera carries the same map as attributes:
@@ -486,8 +494,8 @@ the current map from the camera rather than keeping its own.
   still picture until it is closed and opened again (measured in Chrome). A
   recording can't open again, so its stream restarts at the new size instead,
   and a preloaded stream is stopped and its worker restarted. The pages of one
-  layout never change size: every grid page is 3840x2160 and every single page
-  1920x1080.
+  layout keep one size: every grid page is 3840x2160 and every single page
+  1920x1080, apart from a 4K camera's page right after a grid (above).
 - A change is refused while Home Assistant records the Layout camera.
 - Each stream URL request moves the gateway's open view to the choice and page
   it names. So a request made while a change is being placed waits for the
