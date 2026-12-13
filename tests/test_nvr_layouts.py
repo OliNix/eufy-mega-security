@@ -165,14 +165,14 @@ def namespace(registry):
 
 def answer(layout="stacked_2", cells=(("cam1", None, 1), ("s4", "movable", 2)), page=1, pages=1, url="http://gateway/api/stations/nvr/live-layout-native.annexb?layout=x"):
     """A gateway answer for one page: these cameras in their squares, the page's other cells blank."""
-    sizes = {"single": (None, None, 1, 1), "stacked_2": (1920, 2160, 2, 1), "grid_2x2": (3840, 2160, 2, 2), "grid_3x3": (3840, 2160, 3, 3)}
+    sizes = {"single": (1920, 1080, 1, 1), "stacked_2": (1920, 2160, 2, 1), "grid_2x2": (3840, 2160, 2, 2), "grid_3x3": (3840, 2160, 3, 3)}
     width, height, rows, columns = sizes[layout]
     per = rows * columns
     placed = [((square - 1) % per, camera, lens, square) for camera, lens, square in cells]
     return {"url": url, "layout": layout, "width": width, "height": height, "rows": rows, "columns": columns,
             "page": page, "pages": pages, "blanks": [index for index in range(per) if index not in {cell[0] for cell in placed}],
             "cells": [{"camera": camera, "lens": lens, "square": square, "row": index // columns, "column": index % columns,
-                       "x": 0, "y": index * 1080 if width else 0, "width": 1920 if width else None, "height": 1080 if width else None}
+                       "x": 0, "y": index * 1080, "width": 1920, "height": 1080}
                       for index, camera, lens, square in placed]}
 
 
@@ -877,12 +877,16 @@ class LayoutClientTests(unittest.IsolatedAsyncioTestCase):
             with self.assertRaises(GatewayError):
                 await method(client, "nvr", "auto", asked)
             self.assertEqual(request.await_count, 1, "never retried")
-        single = {**good, "layout": "single", "width": None, "height": None, "rows": 1, "columns": 1, "page": 2, "pages": 2,
-                  "cells": [{**cells[0], "width": None, "height": None, "square": 2, "camera": "s4", "lens": "movable"}]}
+        single = {**good, "layout": "single", "width": 1920, "height": 1080, "rows": 1, "columns": 1, "page": 2, "pages": 2,
+                  "cells": [{**cells[0], "square": 2, "camera": "s4", "lens": "movable"}]}
         request.return_value = single
         result = await method(client, "nvr", "single", asked, 2)
         self.assertEqual(request.call_args.kwargs["payload"]["page"], 2)
-        self.assertIsNone(result["width"], "one camera's own picture has no fixed size")
+        self.assertEqual([result["width"], result["height"]], [1920, 1080], "a camera alone has a fixed size too")
+        for unsized in ({**single, "width": None, "height": None}, {**single, "cells": [{**single["cells"][0], "width": None, "height": None}]}):
+            request.return_value = unsized
+            with self.assertRaises(GatewayError, msg="so a page with no size is refused, as for any layout"):
+                await method(client, "nvr", "single", asked, 2)
         request.return_value = {**good, "cells": [{**cells[0], "square": 7}, cells[1]]}
         await method(client, "nvr", "auto", [("cam1", None, None), ("s4", "movable", 2)])
         self.assertEqual(request.call_args.kwargs["payload"]["cells"][0], {"camera": "cam1"}, "an unnumbered camera sends no square")

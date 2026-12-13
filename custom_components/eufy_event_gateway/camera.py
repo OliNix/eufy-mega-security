@@ -1219,12 +1219,11 @@ class EufyGatewayLayoutCamera(EufyStationEntity, Camera, RestoreEntity):
     square with no camera is blank. Its attributes carry the page's cell map.
     The choice is Home Assistant's, kept in the entry's storage; the gateway
     keeps none, and places nothing until the stream opens. A page or a new
-    choice moves the open call, and its players carry on. When the picture's
-    size changes (a page or choice of another size), Home Assistant's stream
-    is stopped, so its players open it again at the new size. The gateway
-    holds a camera shown alone, for up to 15 seconds, until it reaches the
-    full size it reached before, so that camera's own ramp up to it isn't
-    seen. The last change wins for every viewer.
+    choice moves the open call, and its players carry on. Every page of a
+    layout has one size, a camera alone 1920x1080, so paging never changes
+    it. When a choice of another layout changes the picture's size, Home
+    Assistant's stream is stopped, so its players open it again at the new
+    size. The last change wins for every viewer.
     """
 
     _attr_entity_registry_enabled_default = False

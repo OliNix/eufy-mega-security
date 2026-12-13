@@ -580,9 +580,8 @@ export type GatewayEvent =
 
 /**
  * The size of the picture an NVR's open layout view sends now, from the NVR's
- * media header. It changes with a page of another size, and while a camera
- * shown alone steps its own size up as it starts, so a viewer that can't
- * follow a size change mid-stream knows to restart.
+ * media header. It changes with a page or choice of another layout's size, so
+ * a viewer that can't follow a size change mid-stream knows to restart.
  */
 export interface NvrLayoutPictureState {
   readonly station: string;

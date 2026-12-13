@@ -666,12 +666,12 @@ const layoutOf = (layout: "auto" | "single" | "stacked_2" | "stacked_3" | "grid_
   ({ layout, cells: cells.map(([camera, lens]) => ({ camera, lens })) });
 const cam = (channel: number): [string, null] => [`synthetic-cam${channel}`, null];
 
-test("each layout is one call: one camera's own picture, or the cheapest stitch for the count, cells in channel order", async context => {
+test("each layout is one call: one camera alone stitched at 1920x1080, or the cheapest stitch for the count, cells in channel order", async context => {
   const value = await fixture(context, allChannels);
   assert.equal(value.provider.nvrLayoutsAdmitted("synthetic-nvr"), true);
   assert.equal(value.provider.nvrLayoutsAdmitted("synthetic-s4"), false, "a camera has no layouts");
   const expected = [
-    [[["synthetic-s4", 1]], "synthetic-s4:1", undefined],
+    [[["synthetic-s4", 1]], "synthetic-s4:stitch1", { mode: 1, width: 1920, height: 1080, cells: [{ channel: 9, sensor: 1, index: 0 }] }],
     [[cam(3), cam(1)], "synthetic-cam1:stitch5", { mode: 5, width: 1920, height: 2160, cells: [{ channel: 1, sensor: 0, index: 0 }, { channel: 3, sensor: 0, index: 1 }] }],
     [[cam(2), ["synthetic-s4", 1], ["synthetic-e41", null]], "synthetic-cam2:stitch6",
       { mode: 6, width: 1920, height: 3240, cells: [{ channel: 2, sensor: 0, index: 0 }, { channel: 8, sensor: 0, index: 1 }, { channel: 9, sensor: 1, index: 2 }] }],
@@ -688,11 +688,9 @@ test("each layout is one call: one camera's own picture, or the cheapest stitch 
     const call = await value.provider.openNvrLayoutCall("synthetic-nvr", request);
     assert.deepEqual(value.sensors(value.started), [tag]);
     const options = value.started[0]!;
-    if (stitch) {
-      assert.deepEqual(options.sensor, stitch);
-      assert.deepEqual((options.cells as { channel: number }[]).map(cell => cell.channel), stitch.cells.map(cell => cell.channel),
-        "each cell's camera is checked against the NVR's camera list");
-    } else assert.equal(options.cells, undefined, "one camera is a plain start");
+    assert.deepEqual(options.sensor, stitch);
+    assert.deepEqual((options.cells as { channel: number }[]).map(cell => cell.channel), stitch.cells.map(cell => cell.channel),
+      "each cell's camera is checked against the NVR's camera list");
     assert.ok(options.maximumLifetimeMilliseconds === null && options.liveControls === false && options.audio === false);
     await call.close(); await settle();
     value.started.length = 0;
@@ -816,64 +814,30 @@ test("page changes run one at a time, in the order asked", async context => {
   const ten = (page: number): NvrLayoutRequest => ({ layout: "single", page,
     cells: [0, 1, 2].map(channel => ({ camera: `synthetic-cam${channel}`, lens: null })) });
   const call = await value.provider.openNvrLayoutCall("synthetic-nvr", ten(1));
-  assert.deepEqual(value.sensors(value.started), ["synthetic-cam0:0"], "a single page is the camera's plain start");
+  assert.deepEqual(value.sensors(value.started), ["synthetic-cam0:stitch1"], "a single page is its camera alone in a stitch");
   const pages = await Promise.all([call.switchTo!(ten(2)), call.switchTo!(ten(3)), call.switchTo!(ten(1))]);
   assert.deepEqual(pages.map(plan => plan.page), [2, 3, 1]);
-  assert.deepEqual(value.switched, ["synthetic-cam1:0", "synthetic-cam2:0", "synthetic-cam0:0"]);
-  assert.equal(value.switchTargets.every(target => target.cells === undefined), true, "each single page is a plain start");
+  assert.deepEqual(value.switched, ["synthetic-cam1:stitch1", "synthetic-cam2:stitch1", "synthetic-cam0:stitch1"]);
+  assert.deepEqual(value.switchTargets.map(target => [target.sensor, (target.cells as { camera: string }[]).map(cell => cell.camera)]), [1, 2, 0].map(channel =>
+    [{ mode: 1, width: 1920, height: 1080, cells: [{ channel, sensor: 0, index: 0 }] }, [`synthetic-cam${channel}`]]),
+    "every single page has the one fixed size, whatever its camera sends alone");
   await call.close(); await settle();
-});
-
-test("a camera's single page waits for the full size it reached alone before, learned from its pages, and a stitch waits for nothing", async context => {
-  const value = await fixture(context, allChannels);
-  const pages = (page: number): NvrLayoutRequest => ({ layout: "single", page, cells: [0, 1].map(channel => ({ camera: `synthetic-cam${channel}`, lens: null })) });
-  const fullSize = (options: Options | undefined): unknown => (options as { fullSize?: unknown } | undefined)?.fullSize;
-  const call = await value.provider.openNvrLayoutCall("synthetic-nvr", pages(1));
-  assert.equal(fullSize(value.started[0]), undefined, "nothing is known of a camera before a page has shown it alone");
-
-  // The first camera ramps up alone: each step raises what's known of it.
-  for (const [width, height] of [[1920, 1080], [2304, 1296], [3840, 2160]] as const) value.session(0).onPictureSize!(width, height);
-  await call.switchTo!(pages(2));
-  assert.equal(fullSize(value.switchTargets.at(-1)), undefined, "the second camera hasn't been shown alone yet");
-  value.session(0).onPictureSize!(1920, 1080);
-  await call.switchTo!(pages(1));
-  assert.deepEqual(fullSize(value.switchTargets.at(-1)), { width: 3840, height: 2160 }, "back on the first camera, its page waits for its full size");
-
-  // This time it came smaller, once the wait was over: a page's first size replaces what's known, so it isn't waited for again.
-  value.session(0).onPictureSize!(2304, 1296);
-  await call.switchTo!(pages(2));
-  assert.deepEqual(fullSize(value.switchTargets.at(-1)), { width: 1920, height: 1080 }, "the second camera's own size is known now");
-  await call.switchTo!(pages(1));
-  assert.deepEqual(fullSize(value.switchTargets.at(-1)), { width: 2304, height: 1296 });
-
-  // A stitch's size is its layout's: it waits for nothing and teaches nothing.
-  await call.switchTo!(layoutOf("grid_2x2", cam(0), cam(1)));
-  assert.equal(fullSize(value.switchTargets.at(-1)), undefined);
-  value.session(0).onPictureSize!(3840, 2160);
-  await call.switchTo!(pages(1));
-  assert.deepEqual(fullSize(value.switchTargets.at(-1)), { width: 2304, height: 1296 }, "the grid's size taught nothing of the first camera");
-  await call.close(); await settle();
-
-  // A call opened on a camera's single page asks for its full size from its first start.
-  const fresh = await value.provider.openNvrLayoutCall("synthetic-nvr", layoutOf("single", cam(1)));
-  assert.deepEqual(fullSize(value.started.at(-1)), { width: 1920, height: 1080 });
-  await fresh.close(); await settle();
 });
 
 test("a layout alone hangs up when replaced, and the next waits for that hang-up before calling", async context => {
   const value = await fixture(context, allChannels);
   await value.provider.openNvrLayoutCall("synthetic-nvr", layoutOf("auto", cam(0)));
   const next = await value.provider.openNvrLayoutCall("synthetic-nvr", layoutOf("auto", cam(1)));
-  assert.deepEqual(value.order, ["placed synthetic-cam0:0", "hung up synthetic-cam0:0", "placed synthetic-cam1:0"]);
+  assert.deepEqual(value.order, ["placed synthetic-cam0:stitch1", "hung up synthetic-cam0:stitch1", "placed synthetic-cam1:stitch1"]);
   await next.close(); await settle();
   assert.equal(value.closed.length, 2);
 });
 
-test("a layout's failed start releases its call, and a refused stitch withdraws layouts and the multi-view but a plain start doesn't", async context => {
+test("a layout's failed start releases its call, and a refused stitch withdraws layouts and the multi-view but a camera alone doesn't", async context => {
   const value = await fixture(context, allChannels);
   value.failStarts(new NvrTrialError("start"));
   await assert.rejects(value.provider.openNvrLayoutCall("synthetic-nvr", layoutOf("auto", cam(0))), (error: unknown) => error instanceof NvrTrialError && error.stage === "start");
-  assert.equal(value.provider.nvrLayoutsAdmitted("synthetic-nvr"), true, "one camera's own start is no refusal of the stitch");
+  assert.equal(value.provider.nvrLayoutsAdmitted("synthetic-nvr"), true, "a camera alone failing is that camera's start, no refusal of the stitch");
   await assert.rejects(value.provider.openNvrLayoutCall("synthetic-nvr", layoutOf("auto", cam(0), cam(1))), (error: unknown) => error instanceof NvrTrialError && error.stage === "start");
   value.failStarts(null);
   assert.equal(value.provider.nvrLayoutsAdmitted("synthetic-nvr"), false);

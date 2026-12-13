@@ -577,7 +577,7 @@ start has its multi-view withdrawn, with one log line. Layouts are measured on o
 
 Each owned T8N00 also has an optional **Layout** camera, disabled in HA by default,
 that shows the cameras you choose as one native picture on one NVR call: one
-camera on its own at its own size, two or three stacked, or a 2x2 or 3x3 grid,
+camera on its own at 1920x1080, two or three stacked, or a 2x2 or 3x3 grid,
 chosen automatically or by its Layout select. Each camera, or S4 lens, goes in a
 numbered square, with blank squares anywhere and as many pages as needed, all on
 the one call. The `set_nvr_layout` action and the per-camera Layout position

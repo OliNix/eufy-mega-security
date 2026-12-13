@@ -405,16 +405,16 @@ start on the call:
 
 | Layout | Squares per page | `stitch_mode` | Picture | Cell |
 |---|---|---|---|---|
-| `single` | 1 | 1 (a plain start, no stitch) | the camera's own | the whole picture |
+| `single` | 1 | 1 | 1920x1080 | 1920x1080 |
 | `stacked_2` | 2 | 5 | 1920x2160 | 1920x1080 |
 | `stacked_3` | 3 | 6 | 1920x3240 | 1920x1080 |
 | `grid_2x2` | 4 | 2 | 3840x2160 | 1920x1080 |
 | `grid_3x3` | 9 | 3 | 3840x2160 | 1280x720 |
 
 Every size keeps each cell 16:9 on whole pixels within H.265 level 5.1. On one
-T8N00 every layout here ran through the Layout camera at about 20 fps, with
-each camera in the cell its map gives: one camera at its own 1920x1080, two and
-three stacked at 1920x2160 and 1920x3240, and the 2x2 and 3x3 at 3840x2160.
+T8N00 the stacked and grid layouts ran through the Layout camera at about
+20 fps, with each camera in the cell its map gives: two and three stacked at
+1920x2160 and 1920x3240, and the 2x2 and 3x3 at 3840x2160.
 The 4x4 isn't offered: its 960x540 cells degrade the picture too much. Pages of
 3x3 carry any number of cameras instead.
 
@@ -425,29 +425,19 @@ last cell, a 2x2 with only its last cell empty, and the spare cells after the
 last camera of a 2x2, three stacked and a 3x3, and, through the Layout camera,
 a blank first of two stacked and a blank in the middle of three stacked.
 
-A page of `single` is the camera's own picture at its own size, so a camera
-shown alone is never smaller than its own picture. On that NVR a 1080p camera
-came at 1920x1080 from the first picture, and a 4K camera began at 1920x1080,
-then 2304x1296, then reached 3840x2160 after 3 to 20 seconds. A 1x1 stitch was
-measured too and isn't used: it held the 4K camera at 2304x1296, and made a
-1080p camera's picture a 3840x2160 upscale at four times the NVR's encoder load.
-
-So the page has one size, the gateway holds a single page's picture until it
-reaches the size that camera reached the last time a page showed it alone, or
-for 15 seconds after its first picture, and then sends it from that picture on.
-The gateway learns each camera's size, by lens, from its single pages, and
-again after each restart: until a page has shown a camera alone, its page isn't
-held, and its viewers see the ramp (below). The NVR's own device list can't
-tell: it gives 3840x2160 for that NVR's 1080p cameras too.
-
-Through Home Assistant on that NVR, the 4K camera's page reached 3840x2160 within
-the wait on a fresh call and after a 1080p camera's page on the same call. After
-a 3840x2160 grid on the same call it didn't, in both runs tried: in the one
-that logged each size, the NVR sent 2304x1296, then 1920x1080, 1280x720,
-1920x1080 and 2304x1296 again, and reached 3840x2160 about 40 seconds after the
-switch. The wait can't cover that, as Home Assistant's stream gives up on a
-source that sends nothing for 30 seconds, so such a page changed size three or
-four times after its wait, each change a reopen (below).
+A camera shown alone is a stitch of one cell at 1920x1080 (`stitch_mode` 1
+with a `stitch_resolution`), not the camera's own start, so every page of a
+layout has one size and turning the page never changes it. Home Assistant's
+camera dialog can't follow a size change (below), and a camera's own start
+doesn't keep one size: on that NVR a 4K camera's began at 1920x1080, then
+2304x1296, and reached 3840x2160 after 3 to 20 seconds, or about 40 seconds
+after a 3840x2160 grid on the same call, dipping to 1280x720 on the way. The
+NVR's own device list can't tell which cameras are 4K either: it gives
+3840x2160 for that NVR's 1080p cameras too. So a 4K camera shows at 1080p in
+the Layout camera, and its own camera entity still plays it at 4K. A 1x1 stitch
+at 3840x2160 was measured too and isn't used: it held the 4K camera at
+2304x1296, and made a 1080p camera's picture a 3840x2160 upscale at four times
+the NVR's encoder load.
 
 **The cell map.** The action returns the map of the page shown, keyed by the
 Layout camera's entity id, and the camera carries the same map as attributes:
@@ -468,9 +458,8 @@ Rows, columns and `blanks` count from 0, row by row, which is how the NVR fills
 them; `blanks` lists the page's cells with no camera. `square` is the camera's
 square in the whole choice. `x`, `y`, `width` and `height` are the cell's pixels
 in the stream. `lens` is named only for a camera with two. For `single`, the
-picture is the camera's own size, which isn't known before it arrives, so
-`width` and `height` are null and the one cell is the whole picture. The map
-names cameras by entity, never by serial.
+one cell is the whole picture. The map names cameras by entity, never by
+serial.
 
 **Changing it.** Every change applies to every viewer, so the last one wins. Two
 dashboards asking for different choices of one NVR take turns, so a card reads
@@ -484,19 +473,21 @@ the current map from the camera rather than keeping its own.
   Home Assistant's running stream is on the moved view, so it carries on and
   only keeps the new choice's route for its next start, and the map changes
   with it. Choosing no camera stops the stream.
-- When the **picture's size changes** on the open view (a page or choice of
-  another size, or a camera shown alone that wasn't held for its size), the
-  gateway says so, and Home Assistant stops its watched stream, so its players
-  open it again at the new size, on a fresh URL. A viewer joining the open view
-  hears the size it joins at, so the stream that opens again knows it. Home
-  Assistant 2026.11 can't carry a size change on one stream: it serves one
-  `init.mp4` for a playlist, the oldest kept segment's, and so served the old
-  size's for five segments (about 35 seconds on that NVR) after a restart on
-  the new size, which a player that keeps its init can't decode. A recording
-  can't open again, so its stream restarts at the new size instead, and a
-  preloaded stream is stopped and its worker restarted. Pages of one size never
-  change size: every grid page is 3840x2160, as is a 4K camera's page once
-  held.
+- When the **picture's size changes** on the open view (a choice of a layout
+  of another size), the gateway says so, and Home Assistant stops its watched
+  stream, so its players open it again at the new size, on a fresh URL. A
+  viewer joining the open view hears the size it joins at, so the stream that
+  opens again knows it. Home Assistant 2026.11 can't carry a size change on one
+  stream: it serves one `init.mp4` for a playlist, the oldest kept segment's,
+  and so served the old size's for five segments (about 35 seconds on that NVR)
+  after a restart on the new size, which a player that keeps its init can't
+  decode. Its own camera dialog doesn't open the stopped stream again either:
+  its player asks for the stream once, when it opens, so it shows the camera's
+  still picture until it is closed and opened again (measured in Chrome). A
+  recording can't open again, so its stream restarts at the new size instead,
+  and a preloaded stream is stopped and its worker restarted. The pages of one
+  layout never change size: every grid page is 3840x2160 and every single page
+  1920x1080.
 - A change is refused while Home Assistant records the Layout camera.
 - Each stream URL request moves the gateway's open view to the choice and page
   it names. So a request made while a change is being placed waits for the
@@ -529,7 +520,7 @@ carries a fixed `reason` for each: `no_cameras`, `too_many_cameras`,
 **Shared limits.** With H.264 compatibility on, the Layout camera is unavailable,
 as the multi-view is. An NVR that refuses a stitched start, from the multi-view
 or a stitched layout, withdraws both until the gateway restarts or the firmware
-changes. One camera's own start failing is not such a refusal. As for the
+changes. A camera shown alone failing to start is not such a refusal. As for the
 multi-view, `camera.record` records the Layout camera, and `record_clip`,
 `capture_snapshot` and `play_audio` are refused on it.
 
@@ -562,7 +553,7 @@ sharing one call, a page change on the same call with its viewers carrying on,
 page changes in order, a failed page change ending the call, a new choice
 moving the open call, a view that can't move being replaced with its call parked
 or hung up first, the picture size event and its repeat to a viewer joining, a
-single page held for its camera's full size and how that size is learned, the
+camera alone stitched at 1920x1080 on every page, the
 fail-safe on a refused stitch, the signed route, and in Home Assistant the
 action, the selects and their swap rule, the storage across reloads and
 restarts, a camera that's away keeping its square, the move from restore data,

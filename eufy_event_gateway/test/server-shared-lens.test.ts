@@ -314,8 +314,8 @@ test("a layout token places the cameras, returns the cell map and a route signed
     assert.equal((await fetch(bare)).status, 401);
 
     const single = await (await token({ layout: "auto", cells: [{ camera: "s4" }] })).json();
-    assert.deepEqual([single.layout, single.width, single.height, single.cells], ["single", null, null,
-      [{ camera: "s4", lens: "fixed", square: 1, row: 0, column: 0, x: 0, y: 0, width: null, height: null }]], "one camera's own picture has no fixed size");
+    assert.deepEqual([single.layout, single.width, single.height, single.cells], ["single", 1920, 1080,
+      [{ camera: "s4", lens: "fixed", square: 1, row: 0, column: 0, x: 0, y: 0, width: 1920, height: 1080 }]], "a camera alone has the fixed 1920x1080");
 
     const second = await (await token({ layout: "grid_2x2", cells: [{ camera: "s4", square: 2 }, { camera: "cam0", square: 7 }], page: 2 })).json();
     assert.deepEqual([second.layout, second.page, second.pages, second.blanks, second.cells.map((cell: { camera: string; square: number; row: number; column: number }) => [cell.camera, cell.square, cell.row, cell.column])],

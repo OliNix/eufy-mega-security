@@ -174,6 +174,10 @@ test('one stitched start carries its layout, every cell in order and its size, f
   assert.deepEqual(three.stitch_resolution, { width: 1920, height: 3240 });
   assert.deepEqual(start({ mode: 5, width: 1280, height: 1440, cells: [{ channel: 9, sensor: 0 }, { channel: 9, sensor: 1 }] }),
     JSON.parse(nvrApplication(nvrCommand('synthetic', 1003, 1, 9, 'both')).payload.toString()).payload, 'Both is the two-cell stacked stitch');
+  const { stitch_resolution: size, ...alone } = start({ mode: 1, width: 1920, height: 1080, cells: [{ channel: 6, sensor: 0 }] });
+  assert.deepEqual(size, { width: 1920, height: 1080 });
+  assert.deepEqual(alone, JSON.parse(nvrApplication(nvrCommand('synthetic', 1003, 1, 6, 0)).payload.toString()).payload,
+    'one camera alone is its plain start with the size to scale it to');
 });
 
 test('a stitch past its cells, beyond the decodable size, or with a repeated or malformed cell is never sent', () => {
@@ -185,7 +189,7 @@ test('a stitch past its cells, beyond the decodable size, or with a repeated or 
     { mode: 6, width: 1920, height: 3240, cells: nine.slice(0, 4) },
     { mode: 5, width: 1280, height: 1440, cells: nine.slice(0, 3) },
     { mode: 4, width: 3840, height: 2160, cells: nine },
-    { mode: 1, width: 1920, height: 1080, cells: [cell(9)] },
+    { mode: 1, width: 1920, height: 1080, cells: [cell(8), cell(9)] },
     { mode: 7, width: 1920, height: 1080, cells: [cell(9)] },
     { mode: "3", width: 1920, height: 1080, cells: [cell(9)] },
     { mode: 3, width: 5760, height: 3240, cells: nine },
@@ -419,9 +423,10 @@ test('each layout places its cameras row by row with each cell\'s rectangle at t
 
   const single = plan('auto', 1);
   assert.equal(single.layout, 'single');
-  assert.equal(single.source, 0, 'one camera is a plain start, not a stitch');
-  assert.deepEqual([single.width, single.height, single.rows, single.columns], [null, null, 1, 1]);
-  assert.deepEqual(cells(single), [[0, 0, 0, 0, null, null]], 'the one cell is the whole picture, whatever size the camera sends');
+  assert.deepEqual(single.source, { mode: 1, width: 1920, height: 1080, cells: [{ channel: 0, sensor: 0, index: 0 }] },
+    'one camera is stitched alone at a fixed size, whatever size it sends');
+  assert.deepEqual([single.width, single.height, single.rows, single.columns], [1920, 1080, 1, 1]);
+  assert.deepEqual(cells(single), [[0, 0, 0, 0, 1920, 1080]], 'the one cell is the whole picture');
 
   const two = plan('auto', 2);
   assert.deepEqual([two.layout, two.width, two.height, two.rows, two.columns], ['stacked_2', 1920, 2160, 2, 1]);

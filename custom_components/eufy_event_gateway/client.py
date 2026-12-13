@@ -566,11 +566,9 @@ class GatewayClient:
         if (parts.scheme or parts.netloc or parts.fragment
                 or parts.path != f"/api/stations/{quote(station, safe='')}/live-layout-native.annexb"):
             raise invalid
-        sized = payload["layout"] != "single"
         dimensions = [payload.get(key) for key in ("width", "height")]
         grid = [payload.get(key) for key in ("rows", "columns")]
-        if (not all(type(value) is int and value > 0 for value in grid)
-                or not all(type(value) is int and value > 0 if sized else value is None for value in dimensions)):
+        if not all(type(value) is int and value > 0 for value in grid + dimensions):
             raise invalid
         per = grid[0] * grid[1]
         shown, pages, blanks = payload.get("page"), payload.get("pages"), payload.get("blanks")
@@ -588,7 +586,7 @@ class GatewayClient:
             if (not isinstance(cell, dict) or cell.get("camera") not in asked or cell.get("lens") not in (None, "fixed", "movable")
                     or type(cell.get("square")) is not int or None not in squares and cell["square"] not in squares
                     or not all(type(cell.get(key)) is int and cell[key] >= 0 for key in ("row", "column", "x", "y"))
-                    or not all(type(cell.get(key)) is int and cell[key] > 0 if sized else cell.get(key) is None for key in ("width", "height"))):
+                    or not all(type(cell.get(key)) is int and cell[key] > 0 for key in ("width", "height"))):
                 raise invalid
             map_cells.append({key: cell[key] for key in ("camera", "lens", "square", "row", "column", "x", "y", "width", "height")})
         if len({(cell["row"], cell["column"]) for cell in map_cells}) != len(map_cells):

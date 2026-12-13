@@ -104,12 +104,13 @@ export function nvrTrialSensor(model: string, deviceType: number | null): 0 | 1 
 /**
  * Layouts the recorder stitches several channels into, numbered as eufy's media
  * kit numbers them, with the most cells each holds. The cells fill in list
- * order and any left over stay blank. 2 is a 2x2 grid and 3 a 3x3 grid; 5
- * stacks two pictures and 6 three, top to bottom. 4 (a 4x4 grid) is left out:
- * a ten-channel NVR repeats its first cell in the six it cannot fill, and each
- * cell is smaller than a 3x3's for the same one call (measured on a T8N00).
+ * order and any left over stay blank. 1 is one picture scaled to the size
+ * asked; 2 is a 2x2 grid and 3 a 3x3 grid; 5 stacks two pictures and 6 three,
+ * top to bottom. 4 (a 4x4 grid) is left out: a ten-channel NVR repeats its
+ * first cell in the six it cannot fill, and each cell is smaller than a 3x3's
+ * for the same one call (measured on a T8N00).
  */
-export const NVR_STITCH_CELLS = { 2: 4, 3: 9, 5: 2, 6: 3 } as const;
+export const NVR_STITCH_CELLS = { 1: 1, 2: 4, 3: 9, 5: 2, 6: 3 } as const;
 
 /** A stitched layout, by eufy's number. */
 export type NvrStitchMode = keyof typeof NVR_STITCH_CELLS;
@@ -193,21 +194,23 @@ function nvrStitchStart(stitch: NvrStitch): Record<string, unknown> {
 
 /**
  * Layouts a caller may choose for a set of cameras on one NVR, each a single
- * call. `single` is one camera's own picture: a plain start, no stitch, at the
- * size the camera sends. Each other layout is a stitch at the size that keeps
- * every cell 16:9 on whole pixels within H.265 level 5.1: two or three 1080p
- * pictures stacked (`stitch_mode` 5 and 6), four 1080p cells in a 2x2 grid (2)
- * and nine 720p cells in a 3x3 grid (3). On a T8N00 the 3x3 and 2x2 at
+ * call. Each is a stitch at the size that keeps every cell 16:9 on whole pixels
+ * within H.265 level 5.1: one camera alone at 1920x1080 (`stitch_mode` 1), two
+ * or three 1080p pictures stacked (5 and 6), four 1080p cells in a 2x2 grid (2)
+ * and nine 720p cells in a 3x3 grid (3). A camera alone has that fixed size,
+ * not its own, so every page of a layout has one size: Home Assistant's player
+ * can't follow a size change on an open stream, and a 4K camera's own start
+ * ramps up through two smaller sizes first. On a T8N00 the 3x3 and 2x2 at
  * 3840x2160 and three stacked at 1920x3240 ran in real time at 20 fps; two
  * stacked has been measured only as the S4's two lenses at 1280x1440.
  */
 export const NVR_LAYOUTS = {
-  single: { rows: 1, columns: 1, picture: null },
+  single: { rows: 1, columns: 1, picture: { mode: 1, width: 1920, height: 1080 } },
   stacked_2: { rows: 2, columns: 1, picture: { mode: 5, width: 1920, height: 2160 } },
   stacked_3: { rows: 3, columns: 1, picture: { mode: 6, width: 1920, height: 3240 } },
   grid_2x2: { rows: 2, columns: 2, picture: { mode: 2, width: 3840, height: 2160 } },
   grid_3x3: { rows: 3, columns: 3, picture: { mode: 3, width: 3840, height: 2160 } },
-} as const satisfies Record<string, { rows: number; columns: number; picture: Omit<NvrStitch, "cells"> | null }>;
+} as const satisfies Record<string, { rows: number; columns: number; picture: Omit<NvrStitch, "cells"> }>;
 
 /** A layout by name. */
 export type NvrLayoutName = keyof typeof NVR_LAYOUTS;
@@ -265,9 +268,7 @@ export interface NvrLayoutSquare extends NvrStitchCell {
 
 /**
  * One placed cell: its channel and lens, its square in the choice, its row and
- * column counted from 0, and its rectangle in the picture. A `single` picture's
- * size is the camera's own, unknown until it arrives, so its one cell has no
- * pixel size.
+ * column counted from 0, and its rectangle in the picture.
  */
 export interface NvrLayoutCell extends NvrStitchCell {
   readonly square: number;
@@ -275,27 +276,27 @@ export interface NvrLayoutCell extends NvrStitchCell {
   readonly column: number;
   readonly x: number;
   readonly y: number;
-  readonly width: number | null;
-  readonly height: number | null;
+  readonly width: number;
+  readonly height: number;
 }
 
 /**
- * One page of a choice placed in a layout, and what its one call starts: one
- * lens, or the stitch. `cells` are the page's cameras, `blanks` its cells with
- * none, `squares` every camera's square across the pages, in channel order.
+ * One page of a choice placed in a layout, and the stitch its one call starts.
+ * `cells` are the page's cameras, `blanks` its cells with none, `squares` every
+ * camera's square across the pages, in channel order.
  */
 export interface NvrLayoutPlan {
   readonly layout: NvrLayoutName;
   readonly rows: number;
   readonly columns: number;
-  readonly width: number | null;
-  readonly height: number | null;
+  readonly width: number;
+  readonly height: number;
   readonly page: number;
   readonly pages: number;
   readonly cells: readonly NvrLayoutCell[];
   readonly blanks: readonly number[];
   readonly squares: readonly (NvrStitchCell & { readonly square: number })[];
-  readonly source: 0 | 1 | NvrStitch;
+  readonly source: NvrStitch;
 }
 
 /**
@@ -339,18 +340,17 @@ export function nvrLayoutPlan(layout: NvrLayoutName | "auto", cells: readonly Nv
   if (!Number.isInteger(page) || page < 1 || page > pages.length) return { refusal: "page_out_of_range" };
   const before = (pages[page - 1]! - 1) * per;
   const shown = squares.filter(cell => cell.square > before && cell.square <= before + per).sort((a, b) => a.square - b.square);
-  const cellWidth = picture ? picture.width / columns : null, cellHeight = picture ? picture.height / rows : null;
+  const cellWidth = picture.width / columns, cellHeight = picture.height / rows;
   const placed = shown.map(cell => {
     const index = cell.square - before - 1, row = Math.floor(index / columns), column = index % columns;
     return { channel: cell.channel, sensor: cell.sensor, square: cell.square, row, column,
-      x: column * (cellWidth ?? 0), y: row * (cellHeight ?? 0), width: cellWidth, height: cellHeight };
+      x: column * cellWidth, y: row * cellHeight, width: cellWidth, height: cellHeight };
   });
   const filled = new Set(placed.map(cell => cell.square - before - 1));
   const blanks = Array.from({ length: per }, (_, index) => index).filter(index => !filled.has(index));
-  const source = picture ? { ...picture, cells: placed.map(cell => ({ channel: cell.channel, sensor: cell.sensor, index: cell.square - before - 1 })) }
-    : placed[0]!.sensor;
-  if (typeof source === "object" && !nvrStitchValid(source)) return { refusal: "layout_too_small" };
-  return { layout: name, rows, columns, width: picture?.width ?? null, height: picture?.height ?? null, page, pages: pages.length,
+  const source = { ...picture, cells: placed.map(cell => ({ channel: cell.channel, sensor: cell.sensor, index: cell.square - before - 1 })) };
+  if (!nvrStitchValid(source)) return { refusal: "layout_too_small" };
+  return { layout: name, rows, columns, width: picture.width, height: picture.height, page, pages: pages.length,
     cells: placed, blanks, squares, source };
 }
 
