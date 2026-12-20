@@ -11,6 +11,7 @@ import type { Readable } from "node:stream";
 import type { VideoCodec } from "../domain/types.js";
 import type { VideoViewerResponse } from "./live-transport-muxer.js";
 import type { SharedLens } from "./shared-lens-views.js";
+import type { NvrLayoutPlan, NvrLayoutRequest } from "./nvr-protocol.js";
 
 /** What one native view shows: an S4 lens for a pane, an NVR's multi-view, or its layout. */
 export type NativeView = SharedLens | "multiview" | "layout";
@@ -26,6 +27,17 @@ export interface NvrLensCall {
 
   /** Idempotent: stop the stream, hang up, and release the provider's reservation. */
   close(): Promise<void>;
+
+  /**
+   * A layout call only: show another page of the same choice on this call, a
+   * stop and a new start, with `output` carrying on. Resolves with the page's
+   * plan once its first picture arrives. A page already shown changes nothing;
+   * another choice is refused. A switch that fails ends the call.
+   */
+  switchTo?(request: NvrLayoutRequest): Promise<NvrLayoutPlan>;
+
+  /** A layout call only: hear each new picture size the call delivers, as the NVR's media header gives it. */
+  onPictureSize?(listener: (width: number, height: number) => void): void;
 }
 
 /**
@@ -66,6 +78,8 @@ export class NativeLensView {
   #closed = false;
   #idle: NodeJS.Timeout | null = null;
   readonly #ready: Promise<void>;
+  readonly #reportSize: ((width: number, height: number) => void) | null;
+  #size: { readonly width: number; readonly height: number } | null = null;
 
   constructor(
     readonly lens: NativeView,
@@ -74,10 +88,17 @@ export class NativeLensView {
     private readonly graceMilliseconds: number,
     private readonly admitted: () => boolean,
     private readonly onClose: (reason: NativeLensCloseReason) => void,
+    onPictureSize?: (width: number, height: number) => void,
   ) {
+    this.#reportSize = onPictureSize ?? null;
     this.#ready = open().then(call => {
       if (this.#closed) { void call.close().catch(() => {}); return; }
       this.#call = call;
+      if (onPictureSize) call.onPictureSize?.((width, height) => {
+        if (this.#closed) return;
+        this.#size = { width, height };
+        onPictureSize(width, height);
+      });
       call.output.on("data", (chunk: Buffer) => this.#output(chunk));
       for (const event of ["end", "close", "error"]) call.output.once(event, () => this.close("source_ended"));
       if (!this.#clients.size) this.#scheduleIdle();
@@ -89,6 +110,18 @@ export class NativeLensView {
 
   /** True once this view has ended; the manager then makes a fresh one. */
   get closed(): boolean { return this.#closed; }
+
+  /**
+   * A layout view only: show another page of its choice on the same call once
+   * the call is open, with every viewer carrying on. Resolves with the page's
+   * plan, or null when this view has no call to switch.
+   */
+  async switchTo(request: NvrLayoutRequest): Promise<NvrLayoutPlan | null> {
+    await this.#ready;
+    const call = this.#call;
+    if (this.#closed || !call?.switchTo) return null;
+    return await call.switchTo(request);
+  }
 
   /** Register one HTTP viewer. Rejects when the call could not be opened. */
   async add(response: VideoViewerResponse): Promise<void> {
@@ -103,6 +136,9 @@ export class NativeLensView {
     response.once("close", leave); response.once("error", leave);
     const startup = this.cache.diagnostics.randomAccessPictures > 0 ? this.cache.startup : null;
     if (startup) this.#begin(response, startup);
+
+    // A viewer joining an open view hears the size it joins at: Home Assistant starting its stream again needs it.
+    if (this.#size) this.#reportSize?.(this.#size.width, this.#size.height);
     await this.#ready;
   }
 

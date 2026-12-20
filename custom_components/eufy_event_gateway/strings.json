@@ -332,13 +332,25 @@
           "grid_3x3": "3x3 grid"
         }
       },
-      "nvr_layout_cell": {
-        "name": "In layout",
+      "nvr_layout_page": {
+        "name": "Layout page"
+      },
+      "nvr_layout_position": {
+        "name": "Layout position",
         "state": {
-          "off": "Off",
-          "on": "On",
-          "fixed": "Fixed",
-          "movable": "Movable"
+          "off": "Off"
+        }
+      },
+      "nvr_layout_position_fixed": {
+        "name": "Layout position, Fixed lens",
+        "state": {
+          "off": "Off"
+        }
+      },
+      "nvr_layout_position_movable": {
+        "name": "Layout position, Movable lens",
+        "state": {
+          "off": "Off"
         }
       }
     },

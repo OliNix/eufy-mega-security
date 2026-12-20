@@ -105,7 +105,7 @@ get_cloud_recording_dates:
 
 set_nvr_layout:
   name: Set NVR layout
-  description: Choose the cameras an NVR's Layout camera shows, and optionally the layout. Returns the cell map. Every viewer sees the new picture; nothing is started on the NVR until the camera is watched.
+  description: Choose an NVR's whole layout on its Layout camera, with each camera in its square, and optionally the layout and page. Returns the page's cell map. Every viewer sees the new picture; nothing is started on the NVR until the camera is watched.
   target:
     entity:
       integration: eufy_event_gateway
@@ -113,8 +113,9 @@ set_nvr_layout:
   fields:
     cameras:
       name: Cameras
-      description: One to nine cameras on this NVR. They take cells in channel order.
+      description: Cameras on this NVR, in order. The first goes in square 1, the next in square 2, and so on across pages. In YAML, the word blank leaves a square empty.
       required: true
+      example: '["camera.drive", "blank", "camera.garden"]'
       selector:
         entity:
           integration: eufy_event_gateway
@@ -122,7 +123,7 @@ set_nvr_layout:
           multiple: true
     layout:
       name: Layout
-      description: auto picks the layout with the fewest cells for the cameras. A layout with too few cells is refused. Left out, the current choice is kept.
+      description: auto picks the fewest cells that show the highest square on one page, then pages of 3x3. A layout with fewer cells than the highest square pages. Left out, the current choice is kept.
       required: false
       selector:
         select:
@@ -135,8 +136,17 @@ set_nvr_layout:
             - grid_3x3
     lenses:
       name: Lenses
-      description: The lens an S4 shows, by camera, fixed or movable. Fixed when left out.
+      description: The lens an S4 shows, by camera, fixed or movable, or both, which take two squares in a row. Fixed when left out.
       required: false
-      example: '{"camera.s4": "movable"}'
+      example: '{"camera.s4": ["fixed", "movable"]}'
       selector:
         object:
+    page:
+      name: Page
+      description: The page to show, from 1. A page past the last is refused. Left out, page 1.
+      required: false
+      selector:
+        number:
+          min: 1
+          max: 128
+          mode: box

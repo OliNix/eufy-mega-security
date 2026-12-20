@@ -65,7 +65,12 @@ CONF_FAST_NATIVE_HLS = "experimental_fast_native_hls"
 CONF_PLANNED_HLS_HANDOVER = "experimental_planned_hls_handover"
 
 
-# NVR layouts on request, as the gateway names them, and the most cameras each
-# holds. "auto" picks the one with the fewest cells for the cameras chosen.
+# NVR layouts on request, as the gateway names them, and the squares each page
+# holds. "auto" picks the one with the fewest cells that shows the highest
+# square on one page, and pages of 3x3 past nine.
 NVR_LAYOUT_CELLS = {"single": 1, "stacked_2": 2, "stacked_3": 3, "grid_2x2": 4, "grid_3x3": 9}
 NVR_LAYOUTS = ("auto", *NVR_LAYOUT_CELLS)
+
+# The most cameras and lenses one layout choice holds, and its highest square, as the gateway allows.
+NVR_LAYOUT_MOST_CAMERAS = 32
+NVR_LAYOUT_MOST_SQUARES = 128

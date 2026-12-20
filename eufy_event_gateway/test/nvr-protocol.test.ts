@@ -61,6 +61,7 @@ test('NVR discovery/start/stop payloads and heartbeat match the separate fixed c
 test('NVR video requires the selected stream and preserves 64-bit timestamps', () => {
   const frame = video(), parsed = nvrVideo(nvrApplication(frame), 3);
   assert.equal(parsed.codec, 'h265'); assert.equal(parsed.sequence, 65535); assert.equal(parsed.timestamp, 9007199254740993n);
+  assert.deepEqual([parsed.width, parsed.height], [3840, 2160], 'the picture size from the media header');
   for (const mutate of [(b: Buffer) => { b[14] = 2; }, (b: Buffer) => { b[12] = 4; },
     (b: Buffer) => { b[21] = 2; }, (b: Buffer) => { b.writeUInt32LE(7, 16); },
     (b: Buffer) => { b.writeUInt16LE(0, 26); }, (b: Buffer) => { b.writeUInt16LE(1301, 4); }]) {
@@ -173,6 +174,10 @@ test('one stitched start carries its layout, every cell in order and its size, f
   assert.deepEqual(three.stitch_resolution, { width: 1920, height: 3240 });
   assert.deepEqual(start({ mode: 5, width: 1280, height: 1440, cells: [{ channel: 9, sensor: 0 }, { channel: 9, sensor: 1 }] }),
     JSON.parse(nvrApplication(nvrCommand('synthetic', 1003, 1, 9, 'both')).payload.toString()).payload, 'Both is the two-cell stacked stitch');
+  const { stitch_resolution: size, ...alone } = start({ mode: 1, width: 1920, height: 1080, cells: [{ channel: 6, sensor: 0 }] });
+  assert.deepEqual(size, { width: 1920, height: 1080 });
+  assert.deepEqual(alone, JSON.parse(nvrApplication(nvrCommand('synthetic', 1003, 1, 6, 0)).payload.toString()).payload,
+    'one camera alone is its plain start with the size to scale it to');
 });
 
 test('a stitch past its cells, beyond the decodable size, or with a repeated or malformed cell is never sent', () => {
@@ -184,7 +189,7 @@ test('a stitch past its cells, beyond the decodable size, or with a repeated or 
     { mode: 6, width: 1920, height: 3240, cells: nine.slice(0, 4) },
     { mode: 5, width: 1280, height: 1440, cells: nine.slice(0, 3) },
     { mode: 4, width: 3840, height: 2160, cells: nine },
-    { mode: 1, width: 1920, height: 1080, cells: [cell(9)] },
+    { mode: 1, width: 1920, height: 1080, cells: [cell(8), cell(9)] },
     { mode: 7, width: 1920, height: 1080, cells: [cell(9)] },
     { mode: "3", width: 1920, height: 1080, cells: [cell(9)] },
     { mode: 3, width: 5760, height: 3240, cells: nine },
@@ -399,11 +404,13 @@ test('NVR offer rejection separates track, count and size without admitting anot
   });
 });
 
-test('a layout request gets the cheapest layout for its count, and no layout past one call', () => {
+test('a layout request gets the cheapest layout for its highest square, and 3x3 pages past nine', () => {
   assert.deepEqual([1, 2, 3, 4, 5, 6, 7, 8, 9].map(nvrAutoLayout),
     ['single', 'stacked_2', 'stacked_3', 'grid_2x2', 'grid_3x3', 'grid_3x3', 'grid_3x3', 'grid_3x3', 'grid_3x3']);
   assert.equal(nvrAutoLayout(0), null);
-  assert.equal(nvrAutoLayout(10), null, 'ten cameras would need a second call, so none is offered');
+  assert.equal(nvrAutoLayout(10), 'grid_3x3', 'ten squares are two 3x3 pages on the one call');
+  assert.equal(nvrAutoLayout(128), 'grid_3x3');
+  assert.equal(nvrAutoLayout(129), null);
 });
 
 test('each layout places its cameras row by row with each cell\'s rectangle at the picture size', () => {
@@ -416,9 +423,10 @@ test('each layout places its cameras row by row with each cell\'s rectangle at t
 
   const single = plan('auto', 1);
   assert.equal(single.layout, 'single');
-  assert.equal(single.source, 0, 'one camera is a plain start, not a stitch');
-  assert.deepEqual([single.width, single.height, single.rows, single.columns], [null, null, 1, 1]);
-  assert.deepEqual(cells(single), [[0, 0, 0, 0, null, null]], 'the one cell is the whole picture, whatever size the camera sends');
+  assert.deepEqual(single.source, { mode: 1, width: 1920, height: 1080, cells: [{ channel: 0, sensor: 0, index: 0 }] },
+    'one camera is stitched alone at a fixed size, whatever size it sends');
+  assert.deepEqual([single.width, single.height, single.rows, single.columns], [1920, 1080, 1, 1]);
+  assert.deepEqual(cells(single), [[0, 0, 0, 0, 1920, 1080]], 'the one cell is the whole picture');
 
   const two = plan('auto', 2);
   assert.deepEqual([two.layout, two.width, two.height, two.rows, two.columns], ['stacked_2', 1920, 2160, 2, 1]);
@@ -438,22 +446,26 @@ test('each layout places its cameras row by row with each cell\'s rectangle at t
   assert.deepEqual(cells(nine)[8], [2, 2, 2560, 1440, 1280, 720]);
   for (const placed of [two, three, four, nine]) {
     const picture = NVR_LAYOUTS[placed.layout].picture!;
-    assert.deepEqual(placed.source, { ...picture, cells: placed.cells.map(({ channel, sensor }) => ({ channel, sensor })) });
+    assert.deepEqual(placed.source, { ...picture, cells: placed.cells.map(({ channel, sensor }, index) => ({ channel, sensor, index })) });
     assert.equal(nvrStitchValid(placed.source), true, placed.layout);
+    assert.deepEqual([placed.page, placed.pages, placed.blanks], [1, 1, []]);
   }
 });
 
-test('a chosen layout takes fewer cameras than cells, but never more, and one lens never twice', () => {
+test('a chosen layout takes fewer cameras than cells, pages when it has fewer, and one lens never twice', () => {
   const lenses = (count: number) => Array.from({ length: count }, (_, channel) => ({ channel, sensor: 0 as const }));
   const spare = nvrLayoutPlan('grid_3x3', lenses(2));
   assert.ok(!('refusal' in spare));
-  assert.deepEqual(spare.cells.map(cell => [cell.row, cell.column]), [[0, 0], [0, 1]], 'cameras take the first cells; the rest are the NVR\'s');
+  assert.deepEqual(spare.cells.map(cell => [cell.row, cell.column]), [[0, 0], [0, 1]], 'cameras take the first cells; the rest are blank');
   assert.deepEqual((spare.source as NvrStitch).cells.length, 2, 'only the chosen cameras are sent');
-  assert.deepEqual(nvrLayoutPlan('grid_2x2', lenses(5)), { refusal: 'layout_too_small' }, 'never truncated');
-  assert.deepEqual(nvrLayoutPlan('single', lenses(2)), { refusal: 'layout_too_small' });
-  assert.deepEqual(nvrLayoutPlan('stacked_3', lenses(4)), { refusal: 'layout_too_small' });
+  assert.deepEqual(spare.blanks, [2, 3, 4, 5, 6, 7, 8]);
+  for (const [layout, count, pages] of [['grid_2x2', 5, 2], ['single', 2, 2], ['stacked_3', 4, 2], ['auto', 10, 2], ['auto', 32, 4]] as const) {
+    const paged = nvrLayoutPlan(layout, lenses(count));
+    assert.ok(!('refusal' in paged), `${layout} ${count}`);
+    assert.equal(paged.pages, pages, `${layout} with ${count} pages, never truncated or refused`);
+  }
   assert.deepEqual(nvrLayoutPlan('auto', []), { refusal: 'no_cameras' });
-  assert.deepEqual(nvrLayoutPlan('auto', lenses(10)), { refusal: 'too_many_cameras' });
+  assert.deepEqual(nvrLayoutPlan('auto', lenses(33)), { refusal: 'too_many_cameras' });
   assert.deepEqual(nvrLayoutPlan('grid_3x3', [{ channel: 9, sensor: 0 }, { channel: 9, sensor: 0 }]), { refusal: 'duplicate_camera' });
   const both = nvrLayoutPlan('auto', [{ channel: 9, sensor: 1 }, { channel: 9, sensor: 0 }]);
   assert.ok(!('refusal' in both));

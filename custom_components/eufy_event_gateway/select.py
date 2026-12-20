@@ -7,6 +7,7 @@ from confirmed gateway responses and never represent optimistic local state.
 
 from __future__ import annotations
 
+from math import ceil
 from typing import Any, ClassVar
 
 from homeassistant.components.select import SelectEntity
@@ -18,8 +19,9 @@ from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
 from . import EufyGatewayConfigEntry
 from .client import GatewayClientError
-from .const import ALARM_TONES, DOMAIN, GUARD_MODES, NVR_LAYOUT_CELLS, NVR_LAYOUTS
+from .const import ALARM_TONES, DOMAIN, GUARD_MODES, NVR_LAYOUTS
 from .coordinator import EufyGatewayCoordinator
+from .nvr_layouts import empty_layout_choice, layout_pages
 from .guard_mode_options import guard_mode_label, guard_mode_options
 from .preferences import camera_preference_value
 from .lock import EufyLockSettingEntity
@@ -73,7 +75,7 @@ async def async_setup_entry(
     known_streaming_quality: set[str] = set()
     known_nvr_views: set[str] = set()
     known_multiview_lenses: set[str] = set()
-    known_layout_cells: set[str] = set()
+    known_layout_positions: set[str] = set()
     known_layouts: set[str] = set()
 
     def add_new() -> None:
@@ -84,13 +86,14 @@ async def async_setup_entry(
             if camera.get("nvrMultiViewLensOptions") and serial not in known_multiview_lenses:
                 known_multiview_lenses.add(serial)
                 async_add_entities([EufyNvrMultiViewLensSelect(coordinator, serial)])
-            if camera.get("nvrLayoutLenses") in (1, 2) and serial not in known_layout_cells:
-                known_layout_cells.add(serial)
-                async_add_entities([EufyNvrLayoutCellSelect(coordinator, serial)])
+            if camera.get("nvrLayoutLenses") in (1, 2) and serial not in known_layout_positions:
+                known_layout_positions.add(serial)
+                async_add_entities([EufyNvrLayoutPositionSelect(coordinator, serial, lens)
+                                    for lens in (("fixed", "movable") if camera["nvrLayoutLenses"] == 2 else (None,))])
                 station = camera.get("stationSerial")
                 if isinstance(station, str) and station and station not in known_layouts:
                     known_layouts.add(station)
-                    async_add_entities([EufyNvrLayoutSelect(coordinator, station)])
+                    async_add_entities([EufyNvrLayoutSelect(coordinator, station), EufyNvrLayoutPageSelect(coordinator, station)])
             if camera.get("autoNightVisionControlSupported") is not True:
                 continue
             obsolete_unique_id = f"{serial}_night_vision"
@@ -534,13 +537,19 @@ class EufyNvrMultiViewLensSelect(EufyGatewayEntity, SelectEntity):
             raise HomeAssistantError(str(error)) from error
 
 
+def _nvr_layout_choice(coordinator: EufyGatewayCoordinator, station: str) -> dict[str, Any]:
+    """An NVR's layout choice as kept, or nothing chosen."""
+    return coordinator.nvr_layouts.get(station) or empty_layout_choice()
+
+
 class EufyNvrLayoutSelect(EufyStationEntity, SelectEntity):
     """Own the HA choice of layout for an NVR's Layout camera.
 
-    Auto lets the gateway pick the layout with the fewest cells for the cameras
-    chosen. A chosen layout too small for them is refused and the choice stays.
-    The Layout camera owns the choice; this select changes it through that
-    camera, so it is available only while the camera is enabled.
+    Auto takes the layout with the fewest cells that shows the highest square
+    on one page, and pages of 3x3 past nine. A layout with fewer cells than the
+    highest square pages. The Layout camera owns the choice; this select
+    changes it through that camera, so it is available only while the camera
+    is enabled.
     """
 
     _attr_translation_key = "nvr_layout"
@@ -563,72 +572,135 @@ class EufyNvrLayoutSelect(EufyStationEntity, SelectEntity):
     @property
     def current_option(self) -> str | None:
         """Return the layout chosen for the NVR's Layout camera."""
-        return self.coordinator.nvr_layouts.get(self.serial, {}).get("layout", "auto")
+        return _nvr_layout_choice(self.coordinator, self.serial)["layout"]
 
     async def async_select_option(self, option: str) -> None:
-        """Change the layout for every viewer, keeping the cameras chosen."""
+        """Change the layout for every viewer, keeping every camera in its square, and the page where it still is."""
         camera = self.coordinator.nvr_layout_cameras.get(self.serial)
         if option not in NVR_LAYOUTS or camera is None:
             raise HomeAssistantError("Unavailable layout")
-        cells = [tuple(cell) for cell in self.coordinator.nvr_layouts.get(self.serial, {}).get("cells", [])]
-        if option != "auto" and len(cells) > NVR_LAYOUT_CELLS[option]:
-            raise HomeAssistantError(f"That layout holds {NVR_LAYOUT_CELLS[option]} cameras; {len(cells)} are chosen")
-        await camera.async_apply_layout(option, cells)
+        await camera.async_apply_choice({**_nvr_layout_choice(self.coordinator, self.serial), "layout": option})
 
 
-class EufyNvrLayoutCellSelect(EufyGatewayEntity, SelectEntity):
-    """Own whether a camera is in its NVR's Layout camera, and with which lens.
+class EufyNvrLayoutPageSelect(EufyStationEntity, SelectEntity):
+    """Own which page of an NVR's layout choice its Layout camera shows.
 
-    Off or On, or for an S4 Off, Fixed or Movable. Cameras take cells in channel
-    order, whatever order they are chosen in. The Layout camera owns the
-    choice; this select changes it through that camera.
+    The open view moves to the page on its call. HA's own next and previous
+    select actions step through the pages, and cycle round.
     """
 
-    _attr_translation_key = "nvr_layout_cell"
+    _attr_translation_key = "nvr_layout_page"
     _attr_entity_category = EntityCategory.CONFIG
     _attr_entity_registry_enabled_default = False
 
     def __init__(self, coordinator: EufyGatewayCoordinator, serial: str) -> None:
-        """Bind the choice to one camera a layout can hold."""
+        """Bind the page to one NVR."""
+        EufyStationEntity.__init__(self, coordinator, serial)
+        SelectEntity.__init__(self)
+        self._attr_unique_id = f"{serial}_nvr_layout_page"
+
+    @property
+    def available(self) -> bool:
+        """Offer the page while the NVR's Layout camera is there to show it."""
+        camera = self.coordinator.nvr_layout_cameras.get(self.serial)
+        return super().available and camera is not None and camera.available
+
+    @property
+    def options(self) -> list[str]:
+        """Each page of the choice, from 1."""
+        return [str(page) for page in range(1, layout_pages(_nvr_layout_choice(self.coordinator, self.serial)) + 1)]
+
+    @property
+    def current_option(self) -> str | None:
+        """Return the page shown."""
+        return str(_nvr_layout_choice(self.coordinator, self.serial)["page"])
+
+    async def async_select_option(self, option: str) -> None:
+        """Show that page to every viewer."""
+        camera = self.coordinator.nvr_layout_cameras.get(self.serial)
+        if option not in self.options or camera is None:
+            raise HomeAssistantError("That page isn't in the layout")
+        await camera.async_set_page(int(option))
+
+
+class EufyNvrLayoutPositionSelect(EufyGatewayEntity, SelectEntity):
+    """Own which square of its NVR's Layout camera a camera, or one lens of an S4, is in.
+
+    Off, or a square from 1. Squares count in reading order across pages, and
+    there are enough for every camera and lens on the NVR to have a page of
+    3x3 to itself. Choosing a square another camera holds swaps the two, so
+    that camera takes this one's old square, or goes off if this one was off.
+    The Layout camera owns the choice; this select changes it through that
+    camera.
+    """
+
+    _attr_entity_category = EntityCategory.CONFIG
+    _attr_entity_registry_enabled_default = False
+
+    def __init__(self, coordinator: EufyGatewayCoordinator, serial: str, lens: str | None = None) -> None:
+        """Bind the square to one camera, and for a camera with two lenses, one of them."""
         EufyGatewayEntity.__init__(self, coordinator, serial)
         SelectEntity.__init__(self)
-        self._attr_unique_id = f"{serial}_nvr_layout_cell"
+        self._lens = lens
+        self._attr_unique_id = f"{serial}_nvr_layout_position" + (f"_{lens}" if lens else "")
+        self._attr_translation_key = "nvr_layout_position" + (f"_{lens}" if lens else "")
 
     @property
     def _station(self) -> str | None:
         station = self.camera.get("stationSerial")
         return station if isinstance(station, str) and station else None
 
+    def _mine(self, entry: list[Any]) -> bool:
+        """Whether a kept entry is this camera and lens; an S4's lens left out is its fixed one."""
+        return entry[0] == self.serial and ((entry[1] or "fixed") == self._lens if self._lens else entry[1] in (None, "fixed"))
+
     @property
     def available(self) -> bool:
-        """Offer the choice while the camera can be in a layout and the NVR's Layout camera is there."""
+        """Offer the square while this camera and lens can be in a layout and the NVR's Layout camera is there."""
         camera = self.coordinator.nvr_layout_cameras.get(self._station or "")
-        return super().available and bool(self.options) and camera is not None and camera.available
+        lenses = self.camera.get("nvrLayoutLenses")
+        return (super().available and camera is not None and camera.available
+                and (lenses == 2 if self._lens else lenses == 1))
 
     @property
     def options(self) -> list[str]:
-        """Off and On, or Off and each lens for a camera with two."""
-        lenses = self.camera.get("nvrLayoutLenses")
-        return ["off", "fixed", "movable"] if lenses == 2 else ["off", "on"] if lenses == 1 else []
+        """Off, then each square: the NVR's layout pictures rounded up to whole 3x3 pages, and any square in use."""
+        pictures = sum(camera["nvrLayoutLenses"] for camera in self.coordinator.cameras.values()
+                       if camera.get("stationSerial") == self._station and camera.get("nvrLayoutLenses") in (1, 2))
+        used = max((entry[2] for entry in _nvr_layout_choice(self.coordinator, self._station or "")["squares"]
+                    if entry[2] is not None), default=0)
+        return ["off", *(str(square) for square in range(1, ceil(max(pictures, used, 1) / 9) * 9 + 1))]
 
     @property
     def current_option(self) -> str | None:
-        """Return whether, and with which lens, this camera is in the layout."""
-        for serial, lens in self.coordinator.nvr_layouts.get(self._station or "", {}).get("cells", []):
-            if serial == self.serial:
-                return (lens or "fixed") if "fixed" in self.options else "on"
-        return "off" if self.options else None
+        """Return this camera's square, Off, or unknown while the gateway has yet to number it."""
+        for entry in _nvr_layout_choice(self.coordinator, self._station or "")["squares"]:
+            if self._mine(entry):
+                return None if entry[2] is None else str(entry[2])
+        return "off"
 
     async def async_select_option(self, option: str) -> None:
-        """Add, remove or change this camera's cell for every viewer."""
+        """Move, add or remove this camera for every viewer, swapping with a camera already in the square."""
         camera = self.coordinator.nvr_layout_cameras.get(self._station or "")
         if option not in self.options or camera is None:
-            raise HomeAssistantError("Unavailable layout choice")
-        choice = self.coordinator.nvr_layouts.get(self._station or "", {"layout": "auto", "cells": []})
-        cells = [tuple(cell) for cell in choice.get("cells", []) if cell[0] != self.serial]
-        if option != "off":
-            cells.append((self.serial, option if option in ("fixed", "movable") else None))
-        await camera.async_apply_layout(choice.get("layout", "auto"), cells)
+            raise HomeAssistantError("Unavailable layout square")
+        choice = _nvr_layout_choice(self.coordinator, self._station or "")
+        squares = [list(entry) for entry in choice["squares"]]
+        mine = next((entry for entry in squares if self._mine(entry)), None)
+        if option == "off":
+            squares = [entry for entry in squares if entry is not mine]
+        else:
+            square = int(option)
+            holder = next((entry for entry in squares if entry[2] == square and entry is not mine), None)
+            if holder is not None and (mine is None or mine[2] is None):
+                squares.remove(holder)
+            elif holder is not None:
+                holder[2] = mine[2]
+            if mine is None:
+                squares.append([self.serial, self._lens, square])
+            else:
+                mine[2] = square
+        await camera.async_apply_choice({**choice, "squares": squares})
 
 
 class EufyNvrViewSelect(EufyGatewayEntity, SelectEntity):

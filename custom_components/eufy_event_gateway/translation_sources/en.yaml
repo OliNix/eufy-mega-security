@@ -236,13 +236,20 @@ entity:
         stacked_3: Three stacked
         grid_2x2: 2x2 grid
         grid_3x3: 3x3 grid
-    nvr_layout_cell:
-      name: In layout
+    nvr_layout_page:
+      name: Layout page
+    nvr_layout_position:
+      name: Layout position
       state:
         "off": "Off"
-        "on": "On"
-        fixed: Fixed
-        movable: Movable
+    nvr_layout_position_fixed:
+      name: Layout position, Fixed lens
+      state:
+        "off": "Off"
+    nvr_layout_position_movable:
+      name: Layout position, Movable lens
+      state:
+        "off": "Off"
   sensor:
     last_recognized_person:
       name: Last recognized person

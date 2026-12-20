@@ -390,7 +390,7 @@ for (const scenario of ['repaired-gap', 'missing-gap', 'missing-video-gap', 'ful
       return channel;
     });
   }
-  const timingReports: NvrTimings[] = [];
+  const timingReports: NvrTimings[] = [], pictureSizes: string[] = [];
   const latePictures: Buffer[] = [];
   const nativeVideoNow = performance.now.bind(performance);
   let videoProgressOffset = 0;
@@ -425,6 +425,7 @@ for (const scenario of ['repaired-gap', 'missing-gap', 'missing-video-gap', 'ful
       return client;
     },
   });
+  session.onPictureSize = (width, height) => pictureSizes.push(`${width}x${height}`);
   try {
     if (scenario === 'repaired-gap' || scenario === 'missing-gap' || scenario === 'missing-video-gap' || scenario === 'full-queue') {
       await session.start();
@@ -893,6 +894,7 @@ for (const scenario of ['repaired-gap', 'missing-gap', 'missing-video-gap', 'ful
     assert.deepEqual(commands, scenario === 'inventory-repeat' ? [9100, 9100, 1003, 1004] : [9100, 1003, 1004]); assert.equal(session.stats.stopUnconfirmed, 0);
     assert.equal(session.stats.inventoryRepeated, scenario === 'inventory-repeat' ? 1 : 0);
     assert.equal(timingReports.length, 1);
+    assert.deepEqual(pictureSizes, ['320x180'], 'the picture size is reported once, and again only when it changes');
     const timing = timingReports[0]!;
     assert.equal(Object.isFrozen(timing), true);
     assert.ok(Object.values(timing).every(value => Number.isInteger(value) && value! >= 0));
